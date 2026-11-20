@@ -72,8 +72,17 @@ def test_fallback_owner_never_beats_its_own_best_score(run: PipelineResult) -> N
                 scores[engine] = result.score
         if not scores:
             continue  # no serviceable candidate at all: fallback_owner's own documented case
+        # The context the scores above came from: without it, fallback_owner builds the
+        # same one again for every query, which on the refreshed Discourse sample's
+        # 2,859 queries ran past the CI shard's 45 minutes (#2378).
         owner, _tied, _fallback_reason = fallback_owner(
-            query, analysis_outputs, source_engine, {}, triage=triage, collector=collector_output
+            query,
+            analysis_outputs,
+            source_engine,
+            {},
+            triage=triage,
+            collector=collector_output,
+            ctx=ctx,
         )
         best = max(scores.values())
         if owner not in scores or scores[owner] != best:
@@ -88,10 +97,13 @@ def test_fallback_owner_never_beats_its_own_best_score(run: PipelineResult) -> N
 
 
 @pytest.mark.deterministic
-def test_discourse_capability_signal_excludes_dynamodb(discourse_run: PipelineResult) -> None:
-    # Discourse only (the query id is from that sample): the per-sample `run`
-    # fixture would skip on wordpress and trip --fail-on-skip.
-    run = discourse_run
+def test_discourse_capability_signal_excludes_dynamodb(
+    discourse_pre_2378_run: PipelineResult,
+) -> None:
+    # Discourse only (the query id is from the collection bundled before #2378, which the
+    # refreshed sample does not hold): the per-sample `run` fixture would skip on
+    # wordpress and trip --fail-on-skip.
+    run = discourse_pre_2378_run
 
     triage, collector_output, analysis_outputs = _load_pipeline_artifacts(run.job_dir())
     queries = collector_output.get("queries", {}).get("query_patterns", [])

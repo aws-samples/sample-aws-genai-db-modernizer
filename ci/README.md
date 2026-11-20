@@ -429,10 +429,10 @@ deterministic job.
   the browser tests (#1593), on the deliverables `render` re-renders the way the
   tests' external-job fixture does, so a slow test step can no longer leave it no
   time. `report-tests` and `ui-tests` run under `run_before_deadline` (`ci/lib.sh`):
-  each must end `E2E_LLM_JOB_BUDGET` seconds (default 4800, 80 minutes) after the
+  each must end `E2E_LLM_JOB_BUDGET` seconds after the
   script started, or it is stopped (or skipped, when it is used up) and
-  recorded as 124. The default leaves the `results` step and the
-  artifact upload inside the mirror's 90-minute job limit. The script first removes a previous run's outputs from `$OUT` (the
+  recorded as 124. Default (#2378): 4800 for wordpress, 6600 for discourse, leaving
+  `results` and the upload inside the 2-hour job limit. <!-- claim: tests/unit/ci/test_e2e_llm_job_budget.py::test_the_default_budget_follows_the_fixture --> The script first removes a previous run's outputs from `$OUT` (the
   `rm -f` list in `e2e-llm.sh`), so a skipped or stopped step is never scored from old files. Preflight failures before the run
   (missing credentials, the CLI install, `claude --version`, unzipping the
   fixture, a rejected `E2E_LLM_ARTIFACT_ROOT`) exit early, and the EXIT trap
@@ -459,8 +459,8 @@ version to install when `$CLAUDE_BIN` is missing, default pinned to
 deliberately), `ANTHROPIC_MODEL`, `ANTHROPIC_API_KEY` *or*
 `CLAUDE_CODE_USE_BEDROCK` + `AWS_REGION`, `E2E_LLM_TIMEOUT` (seconds, default
 3600), `E2E_LLM_MAX_TURNS` (default 200) and `E2E_LLM_MAX_BUDGET_USD`
-(default 50: a discourse run costs about $18-20, plus $3-5 when the DynamoDB merge needs a fix round; scoped to `dynamodb,aurora_postgresql` about $56), each only passed if the CLI's own `--help` mentions the flag, `E2E_LLM_TARGET_DATABASES` (a scoped run, see above),
-`E2E_LLM_JOB_BUDGET` (seconds, default 4800, see `steps.json` above),
+(default 50: a discourse run costs about $30 (#2378), plus $3-5 when the DynamoDB merge needs a fix round; scoped to `dynamodb,aurora_postgresql` about $56), each only passed if the CLI's own `--help` mentions the flag, `E2E_LLM_TARGET_DATABASES` (a scoped run, see above),
+`E2E_LLM_JOB_BUDGET` (seconds, per fixture, see `steps.json` above),
 `E2E_LLM_ARTIFACT_ROOT` (dry-run only, default `$REPO_ROOT/artifacts`, see below),
 `E2E_LLM_EXPLORE_TIMEOUT` (seconds, default 600), `E2E_LLM_EXPLORE_MAX_TURNS` (default 15),
 `E2E_LLM_EXPLORE_MAX_BUDGET_USD` (default 2) and `E2E_LLM_EXPLORE_TRANSCRIPT`

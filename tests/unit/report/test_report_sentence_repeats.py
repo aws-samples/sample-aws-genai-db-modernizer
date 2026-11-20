@@ -188,6 +188,27 @@ def test_pending_choices_state_an_options_first_sentence_once(report: dict[str, 
     )
 
 
+@pytest.mark.parametrize("plain_first", [False, True])
+def test_an_option_with_no_score_delta_refers_to_the_table_that_stated_it(
+    report: dict[str, Any], plain_first: bool
+) -> None:
+    # The refreshed Discourse sample (#2378): a tie level before rounding has no
+    # "It scores ..." sentence, so its option is the earlier option's first sentence
+    # alone, with its period, and was printed in full a second time.
+    first = (
+        "{engine} already serves 232 settled queries in this plan, so choosing it adds no engine"
+    )
+    with_delta = _choice("a_table", "0.20", first)
+    level = _choice("b_table", "0.20", first)
+    for option in level["options"]:
+        option["trade_off"] = first.format(engine=option["engine"]) + "."
+    report["pending_engine_choices"] = [level, with_delta] if plain_first else [with_delta, level]
+    md = "\n".join(pending_choices_md(report))
+    assert repeated_statements(md) == []
+    assert md.count("already serves 232 settled queries") == 2  # one per engine
+    assert md.count("as for `") == 2
+
+
 def test_a_pending_choice_with_its_own_option_text_keeps_it(report: dict[str, Any]) -> None:
     report["pending_engine_choices"] = [
         _choice("a_table", "0.48", "{engine} serves 10 queries, so choosing it adds no engine now"),

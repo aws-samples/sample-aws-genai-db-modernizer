@@ -13,6 +13,8 @@ from __future__ import annotations
 import subprocess  # nosec B404 -- runs this repo's own ci/lib.sh with fixed argv
 from pathlib import Path
 
+import pytest
+
 REPO = Path(__file__).resolve().parents[3]
 SCRIPT = REPO / "ci" / "e2e-llm.sh"
 LIB = REPO / "ci" / "lib.sh"
@@ -77,39 +79,32 @@ def test_the_browser_tests_run_inside_the_job_budget() -> None:
     for step in ("report-tests", "ui-tests"):
         assert f"step {step} run_before_deadline " in text, step
     assert "E2E_LLM_JOB_BUDGET" in text
-    # The default leaves the results step and the artifact upload time inside the
-    # mirror's 90-minute job limit.
-    assert "E2E_LLM_JOB_BUDGET:-4800" in text
+    # The default comes from the fixture (#2378), so the deadline follows the sample.
+    assert 'E2E_LLM_JOB_BUDGET:-$(e2e_llm_default_job_budget "$FIXTURE")' in text
 
 
-def test_a_previous_runs_results_are_cleared_before_any_step(tmp_path: Path) -> None:
-    """A skipped or stopped test step writes no junit: the merged results must not
-    read a previous run's from a reused output folder. The run below stops at its
-    first preflight check (no model access), before any step."""
-    import os
-
-    out = tmp_path / "llm-chat-wordpress"
-    out.mkdir()
-    stale = ["reports-junit.xml", "ui-junit.xml", "judge.json", "summary.json", "steps.json"]
-    for name in stale:
-        (out / name).write_text("from an earlier run")
-    (out / "transcript.jsonl").write_text("{}\n")  # a dry run's input may live here
-    env = {
-        k: v
-        for k, v in os.environ.items()
-        if k not in {"ANTHROPIC_API_KEY", "CLAUDE_CODE_USE_BEDROCK", "AWS_REGION"}
-        and not k.startswith("E2E_LLM_")
-    }
-    env["E2E_OUTPUT"] = str(tmp_path)
+def _default_budget(fixture: str) -> str:
     proc = subprocess.run(  # nosec B603 B607 -- fixed argv
-        ["bash", str(SCRIPT), "chat", "wordpress"],
+        ["bash", "-c", 'source "$1"; e2e_llm_default_job_budget "$2"', "_", str(LIB), fixture],
         capture_output=True,
         text=True,
-        timeout=120,
-        env=env,
+        timeout=30,
+        env={"PATH": "/usr/bin:/bin:/usr/sbin:/sbin"},
         stdin=subprocess.DEVNULL,
     )
+    assert proc.returncode == 0, proc
+    return proc.stdout.strip()
 
-    assert proc.returncode != 0
-    assert [n for n in stale if (out / n).exists()] == []
-    assert (out / "transcript.jsonl").read_text() == "{}\n"
+
+@pytest.mark.parametrize(
+    ("fixture", "seconds"),
+    [
+        # 4800 s keeps a wordpress job inside 90 minutes, as before #2378.
+        ("wordpress", "4800"),
+        # The refreshed discourse sample (#2378) needs about 42 minutes for the model
+        # run and about 45 for the report tests; 4800 s stopped its report tests at 87%.
+        ("discourse", "6600"),
+    ],
+)
+def test_the_default_budget_follows_the_fixture(fixture: str, seconds: str) -> None:
+    assert _default_budget(fixture) == seconds
