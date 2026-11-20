@@ -194,12 +194,18 @@ def test_the_wave_entry_is_the_explorers_wave_list(run: PipelineResult, tmp_path
     overlays = read_overlays(artifacts, run.db, run.job_id, version)
     entry = catalog.get_entry("wave_queries")
     for w in overlays.plan:
-        rows = catalog.run_entry(graph, entry, {"wave_id": f"v{version}:wave-{w['wave']}"}).rows
+        result = catalog.run_entry(graph, entry, {"wave_id": f"v{version}:wave-{w['wave']}"})
+        rows = result.rows
         listed = wave_query_ids(overlays, w["wave"])
         moves = sorted(q for q, n in overlays.query_move_wave.items() if n == w["wave"])
-        assert len(listed) <= catalog.MAX_ROWS, "the wave list fits the entry's bound"
-        assert {r["query_id"] for r in rows} == set(listed), w["wave"]
-        assert [r["query_id"] for r in rows[: len(moves)]] == moves
+        cached = sorted(set(listed) - set(moves))
+        # The entry's order, moves first; past its row bound it returns the first rows
+        # and says it was cut (the refreshed Discourse sample's first wave moves 1,532
+        # queries, #2378).
+        expected = (moves + cached)[: catalog.MAX_ROWS]
+        assert result.truncated == (len(listed) > catalog.MAX_ROWS), w["wave"]
+        assert {r["query_id"] for r in rows} == set(expected), w["wave"]
+        assert [r["query_id"] for r in rows[: len(moves)]] == expected[: len(moves)]
     graph.close()
 
 

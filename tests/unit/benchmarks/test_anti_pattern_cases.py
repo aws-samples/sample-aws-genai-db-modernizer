@@ -38,11 +38,10 @@ def row_features(row: list[str]) -> dict[str, object]:
     """A sheet row's low-cardinality features: what a reviewer could sort rows by
     without reading the query (the per-row numbers and the SQL are left out)."""
     groups = row[COLUMNS["groups"]]
-    facts = frozenset(
-        t.strip()
-        for t in row[COLUMNS["facts"]].split(",")
-        if t.strip() and not t.strip().startswith("rows~") and not t.strip().endswith("ms")
-    )
+    # The sheet writer escapes ``~`` as ``\\~`` (strikethrough syntax, e4ec519c4), so a
+    # sheet written since reads ``rows\\~5``; a token is read with its escapes undone.
+    tokens = (t.strip().replace("\\~", "~") for t in row[COLUMNS["facts"]].split(","))
+    facts = frozenset(t for t in tokens if t and not t.startswith("rows~") and not t.endswith("ms"))
     return {
         "op": row[COLUMNS["op"]],
         "tier": row[COLUMNS["tier"]],

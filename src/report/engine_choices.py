@@ -144,8 +144,10 @@ def pending_choices_md(report: dict[str, Any]) -> list[str]:
                 line = f"{name}: {text}"
                 # #1454: an option whose first sentence reads as an earlier table's
                 # refers to it and keeps only what is its own (the score delta).
+                # The head keeps its period, so an option that is that sentence alone
+                # (a tie level before rounding has no delta) matches it too (#2378).
                 lead, _, rest = text.partition(". ")
-                head = f"{name}: {lead}"
+                head = f"{name}: {lead}." if rest else line
                 if text and line in option_stated:
                     refers = True
                     out.append(f"- {name}: as for {option_stated[line]}.")

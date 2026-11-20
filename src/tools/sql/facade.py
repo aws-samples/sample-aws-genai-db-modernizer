@@ -159,6 +159,14 @@ _ORACLE_POSITIONAL_BIND_RE = re.compile(r"(?<![\w:]):(\d+)\b")
 # keeps identifiers that contain ``$<digits>`` (``price$1usd``) whole.
 _PG_PLACEHOLDER_RE = re.compile(r"(?<![\w$])(\$\d+)(?=[^\s\d])")
 
+# PostgreSQL's inet containment operators ``<<=`` (is contained by or equals) and
+# ``>>=`` (contains or equals), which sqlglot's tokenizer does not know: it reads
+# ``<<=`` as ``<<`` then a dangling ``=`` and fails the parse (Discourse's
+# screened-IP lookup, #2378). The facade reads them as ``<<`` and ``>>``, the strict
+# forms, so the parse keeps both operands; no fact reads either as an equality or a
+# range. The lookbehind leaves the JSON path operators (``->>``, ``#>>``) whole.
+_PG_INET_CONTAINMENT_RE = re.compile(r"(?<![-#<>])(<<|>>)=")
+
 # T-SQL ``DELETE TOP (n) FROM t`` / ``UPDATE TOP (n) t`` / ``INSERT TOP (n) INTO
 # t``: sqlglot reads ``TOP (5000)`` as a table named TOP (a MySQL-style
 # multi-table DELETE) or fails, so the facade drops the row limit. Only a
@@ -1260,6 +1268,7 @@ def _parse(sql: str, source_engine: str) -> _Parsed:
         text = _sub_outside_quotes(_ORACLE_POSITIONAL_BIND_RE, r":b\1", text, source_engine)
     elif dialect == "postgres":
         text = _sub_outside_quotes(_PG_PLACEHOLDER_RE, r"\1 ", text, source_engine)
+        text = _sub_outside_quotes(_PG_INET_CONTAINMENT_RE, r"\1 ", text, source_engine)
     elif dialect == "tsql":
         bridged = _sub_outside_quotes(_TSQL_DML_TOP_RE, r"\1", text, source_engine)
         dml_top_dropped, text = bridged != text, bridged
