@@ -18,6 +18,7 @@ import string
 import pytest
 
 from ci.llm import private_scan, replay, run
+from tests.unit.tools.sql._timing import assert_linear
 
 # Built at run time so no scanner reads a credential-shaped literal in this file.
 _LOOKS_REAL = "q9Zk3vLmP0aB7cXy" + "W2rT8nE5"  # pragma: allowlist secret
@@ -768,6 +769,87 @@ def test_what_looks_like_a_secret_is_exactly_as_stated(value: str, secret: bool)
     assert secret_scan._looks_like_secret(value) is secret
 
 
+# Words of a passphrase, joined at run time so no scanner reads one as a literal.
+_PASSPHRASE_WORDS = ["correct", "horse", "battery", "staple"]
+
+
+def _pronounceable(rng: random.Random, humps: int) -> str:
+    """A pronounceable CamelCase value: each hump two or three consonant-vowel
+    syllables, the shape the narrowed scan read as a word (#2182)."""
+    consonants, vowels = "bdfgklmnprstvz", "aeiou"
+    return "".join(
+        "".join(
+            rng.choice(consonants) + rng.choice(vowels) for _ in range(rng.choice((2, 3)))
+        ).capitalize()
+        for _ in range(humps)
+    )
+
+
+@pytest.mark.parametrize(
+    ("value", "secret"),
+    [
+        ("-".join(_PASSPHRASE_WORDS), True),
+        ("_".join(_PASSPHRASE_WORDS), True),
+        (".".join(_PASSPHRASE_WORDS), True),
+        ("-".join(_PASSPHRASE_WORDS[:3]), True),
+        ("Borela" + "Timuvo" + "Kasep", True),
+        ("Borela" + "Timuvo" + "Kasep" + "Nifo", True),
+        ("Borela" + "Timuvo" + "Kasep" + "Nifo" + "Darule", True),
+        ("GetItem(" + "_".join(_PASSPHRASE_WORDS[:3]) + ")", True),
+        ("-".join(_PASSPHRASE_WORDS[:2]), False),
+        ("Borela" + "Timuvo", False),
+        ("BatchGetItem", False),
+        ("TransactWriteItems", False),
+        ("BatchWriteItem on the sessions table", False),
+        ("GetItem(reset_token_hash)", False),
+        ("GetItemByTokenHash", False),
+        ("user_session_tokens", False),
+        ("read/write/delete", False),
+        ("HTTPHeaderValue", False),
+    ],
+    ids=[
+        "dashed-passphrase",
+        "underscored-passphrase",
+        "dotted-passphrase",
+        "three-word-passphrase",
+        "three-humps",
+        "four-humps",
+        "five-humps",
+        "call-of-joined-words",
+        "two-words",
+        "two-humps",
+        "operation",
+        "plural-operation",
+        "operation-prose",
+        "call-of-identifiers",
+        "camel-case-identifiers",
+        "table-name",
+        "slashed-operations",
+        "leading-acronym",
+    ],
+)
+def test_three_or_more_joined_words_are_prose_only_in_the_operation_vocabulary(
+    value: str, secret: bool
+) -> None:
+    """#2182: a run of three or more joined words (at ``-``, ``_``, ``.``, other word
+    punctuation or CamelCase humps) under a token or API key name is a secret unless
+    every word is in the operation and data-model vocabulary; one or two words, and
+    operation and identifier prose, stay no finding."""
+    from src.shared import secret_scan
+
+    assert secret_scan._looks_like_secret(value) is secret
+    for form in ("token: {v}", "api_key: {v}", "| token | {v} |"):
+        text = form.format(v=value)
+        kinds, uploaded = _upload(text)
+        if secret:
+            assert {"token value", "api key value"} & set(kinds), (text, kinds)
+            assert uploaded is not None and value not in uploaded, uploaded
+            assert private_scan.secret_findings(text, narrow_key_names=True), text
+        else:
+            assert (kinds, uploaded) == ([], text)
+            assert replay.job_private_data(text) == []
+
+
 _LETTERS = "hunter" + "xyz"  # pragma: allowlist secret
 
 
@@ -914,6 +996,51 @@ def test_a_random_run_of_letters_after_a_token_or_api_key_name_is_still_found() 
             if not {"token value", "api key value"} & set(kinds):
                 missed.append(form)
     assert len(missed) <= len(values) // 100, (len(missed), missed[:5])
+
+
+def test_a_word_built_secret_is_found_in_every_narrowed_form() -> None:
+    """#2182: every one of 5,000 seeded pronounceable CamelCase values of three to five
+    humps (the #2180 re-review missed all of them at three to four humps), and a
+    passphrase joined by ``-``, ``_`` or ``.``, is found, spread over every narrowed
+    form."""
+    from src.shared import secret_scan
+
+    rng = random.Random(2182)
+    values = [_pronounceable(rng, 3 + i % 3) for i in range(5000)]
+    values += [sep.join(_PASSPHRASE_WORDS) for sep in "-_." for _ in _NARROWED_FORMS]
+    missed = []
+    with secret_scan.scan_session():
+        for i, value in enumerate(values):
+            form = _NARROWED_FORMS[i % len(_NARROWED_FORMS)]
+            kinds, _uploaded = _upload(form.format(v=value))
+            if not {"token value", "api key value"} & set(kinds):
+                missed.append(form.format(v=value))
+    assert missed == [], (len(missed), missed[:5])
+
+
+# Each shape is a value of ``n`` words read by the joined-words rule (#2182): the
+# narrowed scan must grow linearly with ``n``, never quadratically.
+_JOINED_WORD_SHAPES = {
+    "dash-joined-vocabulary-words": lambda n: "token: " + "-".join(["get", "item"] * (n // 2)),
+    "spaced-three-hump-runs": lambda n: "token: " + " ".join(["BatchGetItem"] * (n // 3)),
+    "api-key-table-cell": lambda n: "| api_key | " + "_".join(["read", "Write"] * (n // 2)) + " |",
+    "dot-joined-other-words": lambda n: "api_key: " + ".".join(["kasep", "Nifo"] * (n // 2)),
+    "caps-runs-then-a-lower-case-letter": lambda n: "token: " + "-".join(["TTL"] * n) + "a",
+}
+
+
+@pytest.mark.passes_on_main  # a cost guard: main runs no joined-words rule to time
+@pytest.mark.parametrize(
+    "make", [pytest.param(make, id=name) for name, make in _JOINED_WORD_SHAPES.items()]
+)
+def test_the_joined_words_rule_is_linear_in_the_number_of_words(make) -> None:  # type: ignore[no-untyped-def]
+    """#2182 review: the per-run word split and vocabulary check cost linear time in
+    the words of a value, in every narrowed form."""
+    assert_linear(
+        make,
+        lambda text: private_scan.secret_findings(text, narrow_key_names=True),
+        sizes=(2_000, 16_000),
+    )
 
 
 @pytest.mark.passes_on_main  # main flagged them; the PR's first cut did not

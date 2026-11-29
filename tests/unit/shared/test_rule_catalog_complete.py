@@ -437,9 +437,10 @@ NUMERIC_CONSTANTS: dict[str, tuple[frozenset[str], str]] = {
         "rate they give",
     ),
     "src/shared/secret_scan.py": (
-        frozenset({"_MAX_WORD_LENGTH"}),
-        "a credential scan threshold, not a routing rule: the longest piece of an unquoted "
-        "value after a token or API key name that can still be a word of prose (#2179)",
+        frozenset({"_MAX_WORD_LENGTH", "_MIN_PASSPHRASE_WORDS"}),
+        "credential scan thresholds, not routing rules: the longest piece of an unquoted "
+        "value after a token or API key name that can still be a word of prose (#2179), "
+        "and the fewest joined words that can be a passphrase there (#2182)",
     ),
     "src/shared/secret_scan_baseline.py": (
         frozenset({"_MAX_WORD_LENGTH"}),
