@@ -21,9 +21,11 @@ one is a finding (the collector's routine bodies, #1933). The CI scans of model-
 text (``ci/llm/private_scan.py``: the e2e-llm upload, the replay fixtures) pass
 ``narrow_key_names=True`` (#2179): an unquoted value after a ``token`` or ``api_key``
 name with ``key:`` or in a Markdown table then counts only when it looks like a secret
-(``_looks_like_secret``), so design prose ("Validate a token: GetItem ...") is no
-finding. Every other key name (password, secret, ``secret_key``, ``private_key``,
-``access_key`` ...), quoted values, ``key=value`` assignments and JSON keys stay strict.
+(``_looks_like_secret``: a known token format, a piece that is no word, or three or
+more joined words outside the operation vocabulary, #2182), so design prose ("Validate
+a token: GetItem ...") is no finding. Every other key name (password, secret,
+``secret_key``, ``private_key``, ``access_key`` ...), quoted values, ``key=value``
+assignments and JSON keys stay strict.
 
 A finding names its kind and line, never the value. A designer's example values are
 allowed exactly as ``src/shared/example_values.py`` defines them (#2053).
@@ -963,13 +965,60 @@ def _word_shaped(piece: str) -> bool:
 
 
 def _looks_like_secret(value: str) -> bool:
-    """A known token format, or a value with any piece (split at whitespace and word
+    """A known token format, a value with any piece (split at whitespace and word
     punctuation) that is not word-shaped (``_word_shaped``): a digit, a symbol or a
-    random run of letters. Prose made only of words and identifiers (``GetItem``,
-    ``token_hash``, ``GetItem(token_hash)``) is not one."""
+    random run of letters, or a run of joined words that reads as a passphrase
+    (``_joined_words_secret``, #2182). Prose made only of words and identifiers
+    (``GetItem``, ``token_hash``, ``GetItem(token_hash)``) is not one."""
     if _TOKEN_FORMAT_RE.match(value):
         return True
-    return any(not _word_shaped(piece) for piece in _PIECE_SEPARATOR_RE.split(value) if piece)
+    if any(not _word_shaped(piece) for piece in _PIECE_SEPARATOR_RE.split(value) if piece):
+        return True
+    return any(_joined_words_secret(run) for run in value.split())
+
+
+# A word of a piece: an acronym (``HTTP``, ``DB``) or a CamelCase hump (``Get``, ``item``).
+_WORD_UNIT_RE = re.compile(r"[A-Z]+(?![a-z])|[A-Z]?[a-z]+")
+# The fewest joined words that can be a passphrase (#2182): one or two words stay prose.
+_MIN_PASSPHRASE_WORDS = 3
+# The words that operation and identifier prose is built from: DynamoDB and SQL
+# operations, data-model terms and the names a design gives its tokens, keys, tables and
+# attributes (``BatchGetItem``, ``GetItem(reset_token_hash)``, ``user_session_tokens``).
+# A run of three or more joined words is prose only when every word is one of these, in
+# any case and with a plural ``s`` dropped, so a passphrase or a pronounceable
+# CamelCase value built from other words is a secret.
+_PROSE_WORDS = frozenset("""
+    get put update delete query scan batch transact transaction write read item execute
+    statement select insert upsert merge create drop alter describe list lookup look up
+    fetch load save store check validate verify compare rotate revoke expire issue
+    by on at to from of for and or the a an in with per into then
+    table index stream record row column attribute partition sort primary secondary global
+    local gsi lsi pk sk key hash range value name type id uuid ttl expiry expires expired
+    created updated issued stored digest salt sha md hmac string number binary map set
+    json jsonb text http https url uri header db sql dynamo aws api auth access refresh
+    reset session token user tenant account email client app application service request
+    response bearer jwt sso oauth magic link invite verification confirmation password
+    secret counter version status state event log audit cache scope owner org team member
+    group role permission device push notification webhook endpoint
+    """.split())
+
+
+def _prose_word(word: str) -> bool:
+    word = word.lower()
+    return word in _PROSE_WORDS or (word.endswith("s") and word[:-1] in _PROSE_WORDS)
+
+
+def _joined_words_secret(run: str) -> bool:
+    """A whitespace-free run of three or more words, joined at word punctuation or
+    CamelCase humps (``correct-horse-battery-staple``, ``BorelaTimuvoKasep``), with a
+    word outside ``_PROSE_WORDS``: a passphrase-style secret (#2182)."""
+    words = [
+        word
+        for piece in _PIECE_SEPARATOR_RE.split(run)
+        if piece
+        for word in _WORD_UNIT_RE.findall(piece)
+    ]
+    return len(words) >= _MIN_PASSPHRASE_WORDS and not all(_prose_word(w) for w in words)
 
 
 def _narrowable(m: re.Match[str]) -> bool:

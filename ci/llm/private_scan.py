@@ -28,8 +28,9 @@ marker or a SQL bind parameter (``?``, ``$1``), and an email when its domain is 
 upload, the replay fixtures), so they pass ``narrow_key_names=True`` (#2179): an unquoted
 value after a ``token`` or ``api_key`` name with ``key:`` or in a Markdown table counts
 only when it looks like a secret (a known token format, or any piece that is not a
-word or an identifier: a digit, a symbol, a random run of letters), so design prose
-such as "Validate a token: GetItem ..." is no finding. The bare-key rule is never
+word or an identifier: a digit, a symbol, a random run of letters; or three or more
+joined words outside the operation vocabulary, #2182), so design prose such as
+"Validate a token: GetItem ..." is no finding. The bare-key rule is never
 narrowed, whatever field a value sits under (#2209). Every other key name (passwords,
 ``secret_key``, ``private_key`` ...) stays strict, and so does the collector's scan of
 routine bodies, which keeps the default. A JSON escape (``\\n``, ``\\t``, ``\\u2014``, an
