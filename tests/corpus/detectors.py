@@ -537,6 +537,10 @@ OTHER_SQL_DETECTORS: tuple[SqlDetector, ...] = (
 # The OTHER_SQL_MODULES with no detector in the corpus: what their heuristics read, none of
 # it a collected workload query.
 NOT_CORPUS_MODULES: dict[str, str] = {
+    "src/tools/sql/redact_baseline.py": (
+        "main's literal redaction, pinned as redact.py's baseline pass (#2635); its corpus "
+        "answers are redact.py's, whose output masks at least what it masks"
+    ),
     "src/tools/invariants/checks.py": (
         "holds the ADR invariant checks' own DuckDB queries over a job's saved artifacts "
         "(#2143); it reads no workload query and has no SQL heuristic"

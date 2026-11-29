@@ -86,7 +86,15 @@ readings agree on a span, it is redacted as that span; where they disagree, the 
 run they disagree on is one value (``?``, or ``'?'`` in a definition). The reported
 settings (``sql_spans.SpanSettings``, the collection's own for a whole collection) only
 choose which reading names a span both readings agree on; they never shrink what is
-masked.
+masked. Db2 has no such setting and reads a backslash as an ordinary character. Its
+text is read that way and the unknown engine's way, with ``\\`` an escape, and masked
+by the same rule (#2537, #2632).
+
+A newer reading never shows a character the redaction before it masks (the maintainer
+decision on #2539, #2635). That redaction is :mod:`src.tools.sql.redact_baseline`, a
+pinned copy of it: a text no newer reading applies to is redacted by it alone, and any
+other is redacted both ways and traced, and every character the baseline masks is
+masked in the result too (:func:`_union`).
 
 Text the database already normalised has nothing left to replace and comes back
 unchanged, and redacting redacted text changes nothing (``redact(redact(t)) ==
@@ -109,6 +117,7 @@ from src.contracts import collector_output as _collector_output
 from src.shared.secret_scan import credential_spans, token_format_spans
 from src.shared.sql_comments import block_comments_nest
 from src.shared.sql_spans import (
+    DB2_LITERALS_AND_COMMENTS,
     Grammar,
     SpanSettings,
     active_span_settings,
@@ -121,6 +130,7 @@ from src.shared.sql_spans import (
     spans,
     with_span_settings,
 )
+from src.tools.sql import redact_baseline as _baseline
 
 __all__ = [
     "collector_output_engine",
@@ -562,21 +572,154 @@ def _redacted(text: str, engine: str, mode: str, settings: SpanSettings | None) 
 
 
 def _redacted_uncached(text: str, engine: str, mode: str, settings: SpanSettings) -> str:
-    """One text redacted. Where the readings disagreed, a tail was cut or a comment
-    rewritten, the text is redacted again until nothing changes, so redacting stays
-    idempotent even where masking one run exposes another (a text cut inside nested
-    comments). Each pass only masks more; the bound is a guard. Otherwise the
-    redaction is the one reading's, which is idempotent, so no pass confirms it."""
-    redactor = _Redactor(engine, mode, settings)
-    out = redactor.redact(text)
+    """One text redacted: main's redaction (:mod:`src.tools.sql.redact_baseline`), and
+    for a text a newer reading reads differently, the union of the two (:func:`_union`)."""
+    if not _reads_more(engine):
+        return _baseline._redacted_uncached(text, engine, mode, settings)
+    return _union(text, engine, mode, settings)
+
+
+def _reads_more(engine: str) -> bool:
+    """Whether a newer reading than main's applies to a text of ``engine``: Db2's own
+    reading of a backslash (#2537)."""
+    return engine == "db2"
+
+
+# The most rounds :func:`_union` masks more in before it masks the whole text.
+_UNION_ROUNDS = 8
+
+
+def _union(text: str, engine: str, mode: str, settings: SpanSettings) -> str:
+    """``text`` redacted with the newer readings, never showing a character main's
+    redaction masks (the maintainer decision on #2539, #2635).
+
+    Main's redaction (:mod:`src.tools.sql.redact_baseline`, pinned) is the baseline. The
+    same text is redacted here twice, tracing which character of ``text`` each output
+    character shows: once the baseline's way, which must give exactly the baseline's
+    output, and once with the newer readings. Where the second shows a character the
+    first does not (verbatim, or in a rewritten comment or pattern the first rewrote
+    otherwise), that character is masked too and the text redacted again, until nothing
+    the baseline masks shows. A trace that does not give the baseline's output, or a
+    text still not settled after :data:`_UNION_ROUNDS` rounds, is masked whole."""
+    expected = _baseline._redacted_uncached(text, engine, mode, settings)
+    base = _traced(_Redactor(engine, mode, settings, readings=False), text)
+    if base.s != expected:
+        return _all_masked(mode)
+    forced: frozenset[int] = frozenset()
+    for _ in range(_UNION_ROUNDS):
+        new = _traced(_Redactor(engine, mode, settings, forced=forced), text)
+        shown = _shown_beyond(new, base)
+        if not shown:
+            return new.s
+        forced |= shown
+    return _all_masked(mode)
+
+
+def _all_masked(mode: str) -> str:
+    return "?" if mode == "query" else "'?'"
+
+
+def _traced(redactor: _Redactor, text: str) -> _T:
+    """One text redacted, traced. Where the readings disagreed, a tail was cut or a
+    comment rewritten, the text is redacted again until nothing changes, so redacting
+    stays idempotent even where masking one run exposes another (a text cut inside nested
+    comments). Each pass only masks more; the bound is a guard. Otherwise the redaction is
+    the one reading's, which is idempotent, so no pass confirms it."""
+    out = redactor.redact(text, tuple(range(len(text))))
     for _ in range(_MAX_PASSES):
         if not redactor.disagreed:
             break
-        again = redactor.redact(out)
-        if again == out:
+        again = redactor.redact(out.s, out.p)
+        if again.s == out.s:
             break
         out = again
     return out
+
+
+def _shown_beyond(new: _T, base: _T) -> frozenset[int]:
+    """The characters of the text ``new`` shows and ``base`` does not: one ``new`` shows
+    verbatim that ``base`` does not show verbatim, and those of each rewritten piece
+    (a comment, a pattern) ``new`` shows that ``base`` does not show the same way."""
+    kept = {p for p in base.p if isinstance(p, int)}
+    shown = {p for p in new.p if isinstance(p, int) and p not in kept}
+    base_groups = set(_group_texts(base))
+    for group, chars in _group_texts(new):
+        if (group, chars) not in base_groups:
+            shown |= group
+    return frozenset(shown)
+
+
+def _group_texts(traced: _T) -> list[tuple[frozenset[int], str]]:
+    """Each rewritten piece of ``traced``: the characters it covers, and what it shows."""
+    chars: dict[int, list[str]] = {}
+    covered: dict[int, frozenset[int]] = {}
+    for ch, p in zip(traced.s, traced.p, strict=True):
+        if isinstance(p, _Group):
+            chars.setdefault(id(p), []).append(ch)
+            covered[id(p)] = p.covered
+    return [(covered[key], "".join(found)) for key, found in chars.items()]
+
+
+class _Group:
+    """A rewritten piece (a comment, a pattern's shape): which characters of the text it
+    stands for. Each of its output characters carries it."""
+
+    __slots__ = ("covered",)
+
+    def __init__(self, covered: frozenset[int]) -> None:
+        self.covered = covered
+
+
+# Where an output character comes from: a character of the text (its index), a
+# rewritten piece, or nowhere (a placeholder, a quote or a space the redaction wrote).
+_Prov = int | _Group | None
+
+
+@dataclass(frozen=True)
+class _T:
+    """Redacted text, traced: each character with where it comes from (:data:`_Prov`)."""
+
+    s: str
+    p: tuple[_Prov, ...]
+
+    def __add__(self, other: _T | str) -> _T:
+        other = _traced_text(other)
+        return _T(self.s + other.s, self.p + other.p)
+
+    def __radd__(self, other: str) -> _T:
+        return _traced_text(other) + self
+
+    def __getitem__(self, key: slice) -> _T:
+        return _T(self.s[key], self.p[key])
+
+    def __len__(self) -> int:
+        return len(self.s)
+
+
+def _traced_text(text: _T | str) -> _T:
+    """``text`` as traced text: written by the redaction when it is a plain string."""
+    return text if isinstance(text, _T) else _T(text, (None,) * len(text))
+
+
+def _joined(parts: list[_T]) -> _T:
+    return _T("".join(t.s for t in parts), tuple(p for t in parts for p in t.p))
+
+
+def _covered(pos: tuple[_Prov, ...]) -> frozenset[int]:
+    """The characters of the text that ``pos`` (a slice of a trace) stands for."""
+    out: set[int] = set()
+    for p in pos:
+        if isinstance(p, int):
+            out.add(p)
+        elif isinstance(p, _Group):
+            out |= p.covered
+    return frozenset(out)
+
+
+def _rewritten(text: str, pos: tuple[_Prov, ...]) -> _T:
+    """A piece the redaction rewrote, standing for the characters ``pos`` covers."""
+    group = _Group(_covered(pos))
+    return _T(text, (group,) * len(text))
 
 
 @dataclass
@@ -602,9 +745,21 @@ _EXISTING_BIND_RE = {
 
 class _Redactor:
     """One redaction. ``mode`` is ``"query"`` (placeholders, numbers too) or
-    ``"definition"`` (strings become ``'?'`` in their own quotes, numbers are kept)."""
+    ``"definition"`` (strings become ``'?'`` in their own quotes, numbers are kept).
 
-    def __init__(self, engine: str, mode: str, settings: SpanSettings | None = None) -> None:
+    ``readings``: the newer readings too (Db2's own, #2537); without them the redaction
+    is main's (:mod:`src.tools.sql.redact_baseline`). ``forced``: characters of the text
+    masked whatever any reading says (:func:`_union`)."""
+
+    def __init__(
+        self,
+        engine: str,
+        mode: str,
+        settings: SpanSettings | None = None,
+        *,
+        readings: bool = True,
+        forced: frozenset[int] = frozenset(),
+    ) -> None:
         self.engine = engine
         self.dialect = span_dialect(engine)
         # ANSI_QUOTES only ever makes a ``"..."`` a name, which is kept: never trusted,
@@ -615,14 +770,26 @@ class _Redactor:
         # docstring): masked too, whatever the collection reports.
         other = _other_reading(self.dialect, self.settings)
         self.other = literals_and_comments_for(engine, other) if other is not None else None
+        # Db2 reads a backslash as an ordinary character (#2537), and its text was read as
+        # an unknown engine's, with a backslash an escape: both readings are masked. The
+        # code around a string is read as before, the unknown engine's way, so a string
+        # both readings agree on is redacted as it was.
+        self.context_reading = readings and engine == "db2"
+        if self.context_reading:
+            self.other = DB2_LITERALS_AND_COMMENTS
+        self.forced = forced
         # Whether the last redaction masked a run the readings disagree on, or a cut
-        # text's tail: then ``_redacted`` confirms it with another pass.
+        # text's tail: then ``_traced`` confirms it with another pass.
         self.disagreed = False
         self.mode = mode
         self.quoted = mode != "query"
         self.style = {"oracle": ":", "postgresql": "$"}.get(self.dialect, "?")
 
-    def redact(self, text: str) -> str:
+    def redact(self, text: str, pos: tuple[_Prov, ...] | None = None) -> _T:
+        """One pass over ``text``; ``pos``: where each of its characters comes from (by
+        default its own index)."""
+        if pos is None:
+            pos = tuple(range(len(text)))
         self.disagreed = False
         masked = _blanked(text, self.grammar)
         numbering = _Numbering(self.style)
@@ -631,7 +798,7 @@ class _Redactor:
             numbering.next = max((int(m.group(1)) for m in pattern.finditer(masked)), default=0) + 1
         # A body's statement test reads the text with the same settings.
         with with_span_settings(self.settings):
-            return self._redact(text, numbering, body=False)
+            return self._redact(text, pos, numbering, body=False)
 
     # -- one text (or a body / dynamic SQL inside one), left to right ----------------
 
@@ -642,7 +809,7 @@ class _Redactor:
         found = list(spans(text, grammar))
         cut = _unterminated(_blanked(text, grammar, found), self.dialect, text, found)
         if cut is not None:
-            # A cut text is confirmed by another pass (``_redacted``): masking its tail
+            # A cut text is confirmed by another pass (``_traced``): masking its tail
             # can leave a form the next reading cuts again.
             self.disagreed = True
             if cut[2] == "/*" and self._ambiguous_cut(text, cut[0], found, grammar):
@@ -664,92 +831,132 @@ class _Redactor:
             for s, _e, o in found
         )
 
-    def _redact(self, text: str, numbering: _Numbering, *, body: bool) -> str:
+    def _forced_spans(self, pos: tuple[_Prov, ...]) -> list[tuple[int, int, str]]:
+        """Each run of ``pos`` standing for a character :attr:`forced` masks."""
+        out: list[tuple[int, int, str]] = []
+        start = -1
+        for i, p in enumerate((*pos, None)):
+            hit = (isinstance(p, int) and p in self.forced) or (
+                isinstance(p, _Group) and not p.covered.isdisjoint(self.forced)
+            )
+            if hit and start < 0:
+                start = i
+            elif not hit and start >= 0:
+                out.append((start, i, _DISAGREED))
+                start = -1
+        return out
+
+    def _redact(
+        self, text: str, pos: tuple[_Prov, ...], numbering: _Numbering, *, body: bool
+    ) -> _T:
         found = self._found(text, self.grammar)
+        context = found
         # The readings differ only on a backslash: without one there is one reading.
         if self.other is not None and "\\" in text:
             other = self._found(text, self.other)
             if other != found:
                 self.disagreed = True
-                found = _both_readings(found, other, self.grammar.identifiers)
+                found = _both_readings(
+                    found, other, self.grammar.identifiers, self.other.identifiers
+                )
+                if not self.context_reading:
+                    context = found
+        forced = self._forced_spans(pos) if self.forced else []
+        if forced:
+            self.disagreed = True
+            found = _both_readings(found, forced, self.grammar.identifiers, frozenset())
         masked = _blanked(text, self.grammar, found)
+        # What a rule reads around a string (its context, the open parentheses).
+        around = masked if context is found else _blanked(text, self.grammar, context)
         numbers = _number_edits(masked, self.dialect) if self.mode == "query" else []
-        out: list[str] = []
+        out: list[_T] = []
         last = 0
         number_at = 0
         stack: list[str] = []  # the function name of each open parenthesis
+        # Where ``around``'s parentheses have been followed to: every one it reads as
+        # code, those inside a run only another reading hides too.
+        parens_at = 0
         for start, end, opener in found:
             code_end = start
             replaced_from = start
             if _is_string(opener, self.grammar):
                 replaced_from = _prefix_start(text, start, opener)
                 code_end = replaced_from
-            number_at = self._code(text, last, code_end, numbers, number_at, numbering, out)
-            _track_parens(masked, last, code_end, stack)
+            number_at = self._code(text, pos, last, code_end, numbers, number_at, numbering, out)
+            _track_parens(around, parens_at, code_end, stack)
+            parens_at = max(parens_at, code_end)
             span = text[start:end]
             if opener in ("--", "#", "/*") or opener.startswith("/*"):
                 comment = self._comment(span, opener, end == len(text), numbering)
                 if comment != span:
                     # A rewritten comment can lose a ``*/`` (a nested reading changes):
-                    # confirmed by another pass (``_redacted``).
+                    # confirmed by another pass (``_traced``).
                     self.disagreed = True
-                out.append(comment)
+                    out.append(_rewritten(comment, pos[start:end]))
+                else:
+                    out.append(_T(span, pos[start:end]))
             elif not _is_string(opener, self.grammar):
-                out.append(span)  # a quoted identifier
+                out.append(_T(span, pos[start:end]))  # a quoted identifier
             else:
-                before = masked[max(0, replaced_from - _CONTEXT) : replaced_from]
+                before = around[max(0, replaced_from - _CONTEXT) : replaced_from]
                 piece, typed = self._string(
-                    text[replaced_from:start], span, opener, before, stack, numbering, body=body
-                )
+                    text, pos, replaced_from, start, end, opener, before, stack, numbering,
+                    body=body,
+                )  # fmt: skip
                 if typed:
                     # ``DATE '...'``: the keyword goes with its literal.
                     # Only the last few pieces are read, so a text with many typed
                     # literals takes time in proportion to its length.
                     for back in range(1, min(_TYPED_TAIL_PIECES, len(out)) + 1):
-                        keyword = _TYPED_LITERAL_RE.search(out[-back])
+                        keyword = _TYPED_LITERAL_RE.search(out[-back].s)
                         if keyword is not None:
                             # The keyword's piece is cut there, and what stood between
                             # it and the literal (space, a comment) goes with it.
                             out[-back] = out[-back][: keyword.start()]
                             del out[len(out) - back + 1 :]
                             break
-                        if out[-back].strip() and not out[-back].lstrip().startswith(
+                        if out[-back].s.strip() and not out[-back].s.lstrip().startswith(
                             ("/*", "--", "#")
                         ):
                             break
-                if piece != text[replaced_from:end]:
+                if piece.s != text[replaced_from:end]:
                     # A replacement never runs into a word or a quote beside it, so it
                     # reads the same when it is redacted again (``q'?'`` would open an
                     # Oracle q-quote).
-                    if out and out[-1][-1:] and (out[-1][-1].isalnum() or out[-1][-1] in "_$'\""):
+                    if (
+                        out
+                        and out[-1].s[-1:]
+                        and (out[-1].s[-1].isalnum() or out[-1].s[-1] in "_$'\"")
+                    ):
                         piece = " " + piece
                     if (
-                        piece[-1:] in "?0123456789"
+                        piece.s[-1:] in "?0123456789"
                         and end < len(text)
                         and (text[end].isalnum() or text[end] in "_$'\"")
                     ):
                         piece = piece + " "
                 out.append(piece)
             last = end
-        self._code(text, last, len(text), numbers, number_at, numbering, out)
-        return "".join(out)
+        self._code(text, pos, last, len(text), numbers, number_at, numbering, out)
+        return _joined(out)
 
     def _code(
         self,
         text: str,
+        pos: tuple[_Prov, ...],
         start: int,
         end: int,
         numbers: list[tuple[int, int]],
         at: int,
         numbering: _Numbering,
-        out: list[str],
+        out: list[_T],
     ) -> int:
-        pos = start
+        here = start
         while at < len(numbers) and numbers[at][0] < start:
             at += 1
         while at < len(numbers) and numbers[at][1] <= end:
             s, e = numbers[at]
-            out.append(text[pos:s])
+            out.append(_T(text[here:s], pos[here:s]))
             mark = numbering.take()
             if s > 0 and (text[s - 1].isalnum() or text[s - 1] in "_$"):
                 mark = " " + mark
@@ -758,21 +965,22 @@ class _Redactor:
                 if text[e].isalnum() or text[e] == "_":
                     # A number glued to a word: the word is a word of its own now, which
                     # a keyword rule can read differently (``1ORDER BY``), so the redacted
-                    # text is confirmed with another pass (``_redacted``).
+                    # text is confirmed with another pass (``_traced``).
                     self.disagreed = True
-            out.append(mark)
-            pos = e
+            out.append(_traced_text(mark))
+            here = e
             at += 1
-        out.append(text[pos:end])
+        out.append(_T(text[here:end], pos[here:end]))
         return at
 
     def _comment(self, span: str, opener: str, at_end: bool, numbering: _Numbering) -> str:
+        """A comment's redaction, a rewritten piece of its own (no part of it traced)."""
         code = True
         if code and opener in ("--", "#") and at_end and "\n" not in span:
             # The rest of a one-line statement: SQL, redacted as such.
             engine = self.engine
             rest = scrub_comment(span[len(opener) :], code=True, source_engine=engine)
-            redacted = self._redact(rest, numbering, body=False)
+            redacted = self._redact_text(rest, numbering)
             return opener + scrub_comment(redacted, code=True, source_engine=engine)
         if code and span.startswith("/*!") and span.endswith("*/") and len(span) >= 5:
             # MySQL's executable comment is code, less any known token format, which
@@ -783,16 +991,20 @@ class _Redactor:
             version = len(_VERSION_RE.match(inner).group())  # type: ignore[union-attr]
             spans = [(a + version, b + version) for a, b in token_format_spans(inner[version:])]
             inner = _credentials_masked(inner, spans)
-            return "/*!" + self._redact(inner, numbering, body=False) + "*/"
+            return "/*!" + self._redact_text(inner, numbering) + "*/"
         if code and opener == "/*" and (len(span) < 4 or not span.endswith("*/")):
             # Cut inside a comment: what follows may be the statement itself.
             inner = scrub_comment(span[2:], source_engine=self.engine)
             return "/*" + scrub_comment(
-                self._redact(inner, numbering, body=False), source_engine=self.engine
+                self._redact_text(inner, numbering), source_engine=self.engine
             )
         if opener == "/*" and len(span) >= 4:
             return "/*" + redact_comment(span[2:-2], self.engine) + "*/"
         return opener + redact_comment(span[len(opener) :], self.engine)
+
+    def _redact_text(self, text: str, numbering: _Numbering) -> str:
+        """``text`` (no slice of the text being traced) redacted as SQL, untraced."""
+        return self._redact(text, (None,) * len(text), numbering, body=False).s
 
     def _is_statement(self, text: str) -> bool:
         """Whether a string inside a body is itself a statement (dynamic SQL): it has a
@@ -803,22 +1015,30 @@ class _Redactor:
 
     def _string(
         self,
-        prefix: str,
-        span: str,
+        text: str,
+        pos: tuple[_Prov, ...],
+        replaced_from: int,
+        start: int,
+        end: int,
         opener: str,
         before: str,
         stack: list[str],
         numbering: _Numbering,
         *,
         body: bool,
-    ) -> tuple[str, bool]:
-        """A string literal's replacement, and whether it took a typed literal's keyword."""
+    ) -> tuple[_T, bool]:
+        """A string literal's replacement, and whether it took a typed literal's keyword.
+        The literal is ``text[start:end]``, its prefix ``text[replaced_from:start]``."""
+        span = text[start:end]
+        whole = _T(text[replaced_from:end], pos[replaced_from:end])
         if opener == _DISAGREED:
             # A run the two readings split differently: one value, nothing of it kept.
-            return ("'?'" if self.quoted or body else numbering.take()), False
+            return _traced_text("'?'" if self.quoted or body else numbering.take()), False
         closer_len, inner = _inner(span, opener)
-        head = prefix + span[: len(span) - len(inner) - closer_len]
-        tail = span[len(span) - closer_len :] if closer_len else ""
+        inner_at = end - closer_len - len(inner)
+        head = _T(text[replaced_from:inner_at], pos[replaced_from:inner_at])
+        tail = _T(text[end - closer_len : end], pos[end - closer_len : end])
+        inner_pos = pos[inner_at : end - closer_len]
         unterminated = closer_len == 0 and not opener.startswith("$")
         if unterminated:
             return head, False
@@ -828,40 +1048,42 @@ class _Redactor:
             # A dollar-quoted constant (``$q$Jane$q$``), not a ``DO`` block or a routine
             # body: a string literal.
             if not any(ch.isalnum() for ch in inner):
-                return prefix + span, False
+                return whole, False
             if self.quoted:
                 return head + "?" + tail, False
-            return numbering.take(), False
+            return _traced_text(numbering.take()), False
         if opener.startswith("$"):
-            body_text = self._redact(inner, numbering, body=True)
-            if body_text != inner:
+            body_text = self._redact(inner, inner_pos, numbering, body=True)
+            if body_text.s != inner:
                 # The body's first or last placeholder never runs into the ``$tag$``.
-                body_text = (" " if body_text[:1] in "?$:" else "") + body_text
-                body_text += " " if body_text[-1:] in "?$:0123456789" else ""
+                body_text = (" " if body_text.s[:1] in "?$:" else "") + body_text
+                body_text += " " if body_text.s[-1:] in "?$:0123456789" else ""
             return head + body_text + tail, False
         if _DYNAMIC_SQL_RE.search(before) or (body and self._is_statement(inner)):
-            code = _unescape(inner, opener)
-            return head + _escape(self._redact(code, numbering, body=body), opener) + tail, False
+            code, code_pos = _unescaped(inner, inner_pos, opener)
+            redacted = self._redact(code, code_pos, numbering, body=body)
+            return head + _escaped(redacted, opener) + tail, False
         if not any(ch.isalnum() for ch in inner):
-            return prefix + span, False
+            return whole, False
         if _ALIAS_RE.search(before):
-            return prefix + span, False
+            return whole, False
         if _JSON_PATH_RE.match(inner):
-            return prefix + span, False
+            return whole, False
         if function in _DATE_FUNCTIONS and (
             _DATE_FORMAT_RE.match(inner) or _PERCENT_FORMAT_RE.match(inner)
         ):
-            return prefix + span, False
+            return whole, False
         if "%" in inner or function in _PATTERN_FUNCTIONS or _PATTERN_CONTEXT_RE.search(before):
-            return head + scrub_comment(_shape(inner), source_engine=self.engine) + tail, False
-        kind = prefix.upper()
+            shape = scrub_comment(_shape(inner), source_engine=self.engine)
+            return head + _rewritten(shape, inner_pos) + tail, False
+        kind = text[replaced_from:start].upper()
         if kind in ("X", "BX", "B"):
             # A binary or bit string: zeroed, in its own form, which not every parser
             # reads (sqlglot reads no ``X'...'``), so it reads as it did.
             return head + ("0" if kind == "B" else "00") + tail, False
         if self.quoted or body or opener != "'" or kind:
             return head + "?" + tail, False
-        return numbering.take(), bool(_TYPED_LITERAL_RE.search(before))
+        return _traced_text(numbering.take()), bool(_TYPED_LITERAL_RE.search(before))
 
 
 # The opener of a run the two readings of a setting split differently (``_both_readings``).
@@ -884,14 +1106,19 @@ def _both_readings(
     found: list[tuple[int, int, str]],
     other: list[tuple[int, int, str]],
     identifiers: frozenset[str],
+    other_identifiers: frozenset[str] | None = None,
 ) -> list[tuple[int, int, str]]:
     """The spans masking every character either reading hides (a string or a comment).
 
     Each maximal run of hidden characters is one span: the reading's own when both
     readings hide exactly that span, the same way, else a ``_DISAGREED`` value. A quoted
-    identifier is kept where no run covers it."""
+    identifier (``identifiers`` in ``found``, ``other_identifiers``, by default the same,
+    in ``other``) is kept where no run covers it."""
+    if other_identifiers is None:
+        other_identifiers = identifiers
     hidden = sorted(
-        (start, end) for start, end, opener in found + other if opener not in identifiers
+        [(start, end) for start, end, opener in found if opener not in identifiers]
+        + [(start, end) for start, end, opener in other if opener not in other_identifiers]
     )
     runs: list[list[int]] = []
     for start, end in hidden:
@@ -900,7 +1127,7 @@ def _both_readings(
         else:
             runs.append([start, end])
     mine = {(s, e): o for s, e, o in found if o not in identifiers}
-    theirs = {(s, e): o for s, e, o in other if o not in identifiers}
+    theirs = {(s, e): o for s, e, o in other if o not in other_identifiers}
     out: list[tuple[int, int, str]] = []
     for start, end in runs:
         opener = mine.get((start, end))
@@ -1006,6 +1233,34 @@ def _escape(inner: str, opener: str) -> str:
     if opener.startswith("$") or is_alternative_quote(opener) or quote not in "'\"":
         return inner
     return inner.replace(quote, quote * 2)
+
+
+def _unescaped(inner: str, pos: tuple[_Prov, ...], opener: str) -> tuple[str, tuple[_Prov, ...]]:
+    """:func:`_unescape`, traced: a doubled quote stands for its first quote."""
+    quote = opener[-1]
+    if opener.startswith("$") or is_alternative_quote(opener) or quote not in "'\"":
+        return inner, pos
+    chars: list[str] = []
+    out: list[_Prov] = []
+    i = 0
+    while i < len(inner):
+        chars.append(inner[i])
+        out.append(pos[i])
+        i += 2 if inner.startswith(quote * 2, i) else 1
+    return "".join(chars), tuple(out)
+
+
+def _escaped(traced: _T, opener: str) -> _T:
+    """:func:`_escape`, traced: each quote doubled stands where the quote did."""
+    quote = opener[-1]
+    if opener.startswith("$") or is_alternative_quote(opener) or quote not in "'\"":
+        return traced
+    chars: list[str] = []
+    out: list[_Prov] = []
+    for ch, p in zip(traced.s, traced.p, strict=True):
+        chars.append(ch * 2 if ch == quote else ch)
+        out.extend((p, p) if ch == quote else (p,))
+    return _T("".join(chars), tuple(out))
 
 
 def _shape(inner: str) -> str:

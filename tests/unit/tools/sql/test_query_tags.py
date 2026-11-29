@@ -346,6 +346,7 @@ _ALLOWED = {
     "src/storage/collector_for_models.py",
     "src/shared/sql_comments.py",  # defines leading_comments, the comment rule itself
     "src/tools/sql/redact.py",  # redacts the tags' values (#1625); routes on nothing
+    "src/tools/sql/redact_baseline.py",  # main's redaction, redact.py's baseline (#2635)
 }
 _TAG_RE = re.compile(
     r"\b(?:query_tags|query_tags_dropped|without_query_tags|statement_tags|QueryTags"
