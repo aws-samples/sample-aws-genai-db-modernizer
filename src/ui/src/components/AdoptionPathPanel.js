@@ -26,8 +26,8 @@ import {
  * one-step option, collapsed. Every figure is a facts.adoption field (ADR-032); the
  * words are the engineering report's (src/report/adoption.py).
  *
- * The staged full target is selected when the page opens, so the default view is
- * today's. Choosing a path calls `onSelect` and nothing else: it changes what the page
+ * The staged full target is selected when the page opens, so the roadmap shows every
+ * wave with nothing greyed. Choosing a path calls `onSelect` and nothing else: it changes what the page
  * shows, never the assignment. The capped selector shows the paths summary_path_ids
  * names (#2172); "Show all" lists every offered path. Nothing ranks the paths.
  *

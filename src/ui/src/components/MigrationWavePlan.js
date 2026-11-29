@@ -57,8 +57,8 @@ import {
  *
  * #1132: above the wave cards, the adoption paths (AdoptionPathPanel): a selector, the
  * selected path's tiles and the one-step option; each card states its steps and stages
- * (WaveStages). The full target is selected when the page opens, so the default view is
- * today's; an earlier path greys out the waves and stages it leaves out. The selection is
+ * (WaveStages). The full target is selected when the page opens, so every wave and stage
+ * shows with nothing greyed; an earlier path greys out the waves and stages it leaves out. The selection is
  * this component's own state: it changes what is shown and is never sent anywhere. A
  * report without facts.adoption shows no selector and greys nothing.
  *
