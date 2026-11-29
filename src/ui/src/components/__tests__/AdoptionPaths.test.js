@@ -6,7 +6,7 @@
  * stages and the one-step option. What the page must do, in the engineering report's
  * words (src/report/adoption.py):
  *
- * - open on the staged full target, so the default view is today's (nothing greyed);
+ * - open on the staged full target, so nothing in the roadmap is greyed;
  * - show one chip per path the capped view names (summary_path_ids, #2172), and every
  *   offered path only on "Show all"; nothing ranks the paths;
  * - show the selected path's four tiles from facts.adoption.paths[] as stored;
@@ -298,7 +298,7 @@ describe('the path selector', () => {
   });
 
   // passes on main: guards behaviour main already has (nothing greyed); review of #2249.
-  test('the default view greys nothing: today\'s roadmap', () => {
+  test('the default path greys nothing: the whole roadmap', () => {
     render(synthesis());
     expect(container.querySelectorAll('[data-left-out]')).toHaveLength(0);
     expect(figure('wave-left-out')).toBeNull();
