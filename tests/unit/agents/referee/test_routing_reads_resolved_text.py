@@ -30,6 +30,7 @@ ALLOWED_MODULES: dict[str, str] = {
     "tools/database/": "the collection parsers read and redact the collected text",
     "tools/aws/": "Performance Insights rows are collected text",
     "tools/sql/redact.py": "redacts query_text itself",
+    "tools/sql/redact_baseline.py": "main's redaction, redact.py's pinned baseline pass (#2635)",
     "tools/sql/view_lineage.py": "builds the resolved text, and access_text reads both",
     "agents/referee/synthesis_report.py": "the report quotes and counts statements as collected",
     "agents/referee/synthesis_handler.py": "the report quotes statements as collected",

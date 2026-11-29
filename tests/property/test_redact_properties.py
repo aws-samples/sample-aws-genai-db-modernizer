@@ -17,7 +17,13 @@ import pytest
 from hypothesis import HealthCheck, example, given, settings
 from hypothesis import strategies as st
 
-from src.shared.sql_spans import SpanSettings, literals_and_comments_for, span_dialect, spans
+from src.shared.sql_spans import (
+    DB2_LITERALS_AND_COMMENTS,
+    SpanSettings,
+    literals_and_comments_for,
+    span_dialect,
+    spans,
+)
 from src.tools.sql.query_tags import statement_tags
 from src.tools.sql.redact import redact_comment, redact_definition, redact_literals
 from tests.hypothesis_examples import scaled
@@ -421,3 +427,61 @@ def test_every_value_either_reading_hides_stays_masked(
                 assert word not in out, (redact.__name__, text, out, word)
             elif at in code:
                 assert word in out, (redact.__name__, text, out, word)
+
+
+# -- Db2 reads a backslash as an ordinary character (#2537) ----------------------------
+#
+# Db2 text was redacted with the unknown engine's reading, where a backslash escapes a
+# quote. Redaction now reads it Db2's way too and masks what either reading puts in a
+# string. The unknown engine's redaction is unchanged, so it stands for main's redaction
+# of Db2 text here: nothing it masks may show.
+
+_DB2_SOUP = ["'", "\\", "\\'", "''", '"', " ", _SECRET, "x", " = ", ")", "(", ",", "-- ", "\n"]
+_DB2_LITERAL = st.tuples(
+    st.lists(st.sampled_from(["a", " ", "\\", ":", _SECRET, "C"]), max_size=6).map("".join),
+    st.booleans(),
+).map(lambda pair: "'" + pair[0] + ("\\" if pair[1] else "") + "'")
+_DB2_BODY = st.one_of(
+    st.lists(st.sampled_from(_DB2_SOUP), max_size=40).map("".join),
+    st.lists(
+        st.one_of(_DB2_LITERAL, st.sampled_from([" and m = ", ") and k = 2", _SECRET, ", "])),
+        max_size=8,
+    ).map("".join),
+)
+
+
+def _db2_strings(text: str) -> list[tuple[int, int]]:
+    """Each string Db2 reads in ``text`` (a backslash an ordinary character), a quote it
+    leaves open running to the end (a text cut there)."""
+    found = [
+        (s, e, o)
+        for s, e, o in spans(text, DB2_LITERALS_AND_COMMENTS)
+        if o not in DB2_LITERALS_AND_COMMENTS.identifiers
+    ]
+    code = list(text)
+    for start, end, _opener in spans(text, DB2_LITERALS_AND_COMMENTS):
+        code[start:end] = " " * (end - start)
+    blanked = "".join(code)
+    cut = min((i for i in (blanked.find("'"), blanked.find("/*")) if i >= 0), default=-1)
+    strings = [(s, e) for s, e, o in found if o not in ("--", "/*") and (cut < 0 or e <= cut)]
+    if cut >= 0 and blanked[cut] == "'":
+        strings.append((cut, len(text)))
+    return strings
+
+
+@settings(max_examples=scaled(2000), deadline=None, suppress_health_check=list(HealthCheck))
+@given(st.sampled_from(["select a from t where (n <> ", "select a from t where n = "]), _DB2_BODY)
+@example("select a from t where n <> ", "'C:\\' and m = '\x01' and k = 1")
+@example("select a from t where n = ", "'a\\' or m = '\x01'")
+def test_db2_redaction_masks_both_readings_of_a_backslash(prefix: str, body: str) -> None:
+    """Every value the redaction main gave Db2 text masks stays masked, and every value
+    Db2 itself reads in a string is masked."""
+    text, marks = _with_secrets(prefix + body)
+    strings = _db2_strings(text)
+    for redact in (redact_literals, redact_definition):
+        out = redact(text, "db2")
+        before = redact(text, "")
+        for word, at in marks:
+            if word not in before or any(s <= at < e for s, e in strings):
+                assert word not in out, (redact.__name__, text, out, word)
+        assert redact(out, "db2") == out

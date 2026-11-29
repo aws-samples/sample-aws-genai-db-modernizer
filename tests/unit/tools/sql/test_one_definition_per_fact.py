@@ -139,6 +139,10 @@ OTHER_SQL_MODULES: dict[str, str] = {
         "the literal redaction of collected text (#1625): it rewrites values and decides "
         "no query fact"
     ),
+    "src/tools/sql/redact_baseline.py": (
+        "main's literal redaction, the pinned baseline pass of redact.py (#2635): it "
+        "rewrites values and decides no query fact"
+    ),
     "src/tools/database/sql_cte.py": "the collectors' CTE-name reading for table references",
     "src/tools/schema/aurora_common/sql_safety.py": "the safety check on generated DDL",
     "src/agents/schema_design/dynamodb_key_reconcile.py": "key templates and column types",

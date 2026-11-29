@@ -354,6 +354,62 @@ class TestEscapedQuotes:
             assert redact(out, engine, reported) == out
 
 
+class TestDb2Backslashes:
+    """Db2 reads a backslash as an ordinary character in a string, so ``'C:\\'`` is
+    closed there. Redaction reads Db2 text that way and the way it read it before (an
+    escape), and masks what either reading puts in a string (#2537)."""
+
+    @pytest.mark.parametrize(
+        "text",
+        [
+            "select a from t where n <> 'C:\\' and m = 'Zeta Q 4111' and k = 1",
+            "select a from t where n = 'a\\' or m = 'Zeta Q 4111'",
+            "update t set p = 'D:\\', q = 'Zeta Q 4111' where k = 1",
+        ],
+    )
+    def test_a_value_after_a_literal_ending_in_a_backslash_is_masked(self, text: str) -> None:
+        # Read with escapes, the value sits between two strings; Db2 reads it as one.
+        for redact in (redact_definition, redact_literals):
+            out = redact(text, "db2")
+            assert "Zeta" not in out and "4111" not in out, (redact.__name__, out)
+            assert redact(out, "db2") == out
+
+    def test_the_masked_text_after_the_literal_is_one_closed_value(self) -> None:
+        # Read with escapes the string runs to the end, so the rest stays masked; it is
+        # one value in its own quotes now, not a quote left open.
+        text = "select a from t where (n <> 'C:\\') and k = 1"
+        assert redact_definition(text, "db2") == "select a from t where (n <> '?'"
+        assert redact_literals(text, "db2") == "select a from t where (n <> ?"
+
+    @pytest.mark.passes_on_main  # what must not change
+    @pytest.mark.parametrize(
+        ("text", "definition", "query"),
+        [
+            (
+                "select a from t where n = 'Zeta' and k = 1",
+                "select a from t where n = '?' and k = 1",
+                "select a from t where n = ? and k = ?",
+            ),
+            # Both readings close the string at the same quote.
+            (
+                "select a from t where n = 'a\\b Zeta' and k = 1",
+                "select a from t where n = '?' and k = 1",
+                "select a from t where n = ? and k = ?",
+            ),
+            (
+                "select \"C:\\\" from t where n = 'Zeta'",
+                "select \"C:\\\" from t where n = '?'",
+                'select "C:\\" from t where n = ?',
+            ),
+        ],
+    )
+    def test_text_both_readings_agree_on_reads_as_before(
+        self, text: str, definition: str, query: str
+    ) -> None:
+        assert redact_definition(text, "db2") == definition
+        assert redact_literals(text, "db2") == query
+
+
 class TestSeededValues:
     @pytest.mark.parametrize("engine", ENGINES)
     def test_no_seeded_value_survives(self, engine: str) -> None:
@@ -918,3 +974,44 @@ class TestPositionsAreKeptOrRedactedTogether:
     def test_a_number_glued_to_a_word_is_no_position(self, engine: str) -> None:
         once = _twice("SELECT a FROM t ORDER BY 0x1F,4111TOP", engine)
         assert "4111" not in once
+
+
+class TestUnionSafetyBranches:
+    """The union's fail-closed branches (#2635): a traced baseline pass that does not
+    give the baseline's output, rounds that never settle, and a rewritten piece the new
+    readings rewrite another way. Each is forced here, since real text does not reach the
+    first two."""
+
+    _TEXT = "select a from t where n <> 'C:\\' and m = 'Zeta' and k = 1"
+
+    def test_a_trace_that_differs_from_the_baseline_masks_the_text_whole(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        from src.tools.sql import redact
+
+        monkeypatch.setattr(redact._baseline, "_redacted_uncached", lambda *_args: "other")
+        settings = SpanSettings()
+        assert redact._redacted_uncached(self._TEXT, "db2", "definition", settings) == "'?'"
+        assert redact._redacted_uncached(self._TEXT, "db2", "query", settings) == "?"
+
+    def test_rounds_that_never_settle_mask_the_text_whole(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        from src.tools.sql import redact
+
+        monkeypatch.setattr(redact, "_shown_beyond", lambda _new, _base: frozenset({0}))
+        settings = SpanSettings()
+        assert redact._redacted_uncached(self._TEXT, "db2", "definition", settings) == "'?'"
+        assert redact._redacted_uncached(self._TEXT, "db2", "query", settings) == "?"
+
+    def test_a_piece_rewritten_another_way_counts_as_shown(self) -> None:
+        from src.tools.sql import redact
+
+        covered = frozenset({3, 4, 5})
+        base_group = redact._Group(covered)
+        new_group = redact._Group(covered)
+        base = redact._T("ab-- ?x", (0, 1, *(base_group,) * 5))
+        same = redact._T("ab-- ?x", (0, 1, *(new_group,) * 5))
+        other = redact._T("ab-- Zx", (0, 1, *(new_group,) * 5))
+        assert redact._shown_beyond(same, base) == frozenset()
+        assert redact._shown_beyond(other, base) == covered

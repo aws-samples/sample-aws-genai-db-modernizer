@@ -26,8 +26,14 @@ MySQL, MariaDB          yes    no      yes         no      no      yes
 PostgreSQL              no     yes     ``E'..'``   yes     no      no
 SQL Server              no     yes     no          no      yes     no
 Oracle                  no     no      no          no      no      no
+Db2                     no     no      no          no      no      no
 none known              no     no      yes         no      no      no
 ======================  =====  ======  ==========  ======  ======  =========
+
+Db2 has no span dialect of its own (:func:`span_dialect` is ``""`` for it, so every scanner
+reads it as before); :data:`DB2_LITERALS_AND_COMMENTS` is its own reading, with ``\\`` an
+ordinary character in a string, which redaction reads beside the unknown-engine one
+(#2537).
 
 The table holds each engine's default settings, which a source can change (#1482); the
 grammar takes the source's own as :class:`SpanSettings`, read from the collection
@@ -94,6 +100,7 @@ __all__ = [
     "MYSQL_LITERALS_AND_COMMENTS",
     "POSTGRES_COMMENTS_LITERALS_AND_IDENTIFIERS",
     "POSTGRES_LITERALS_AND_COMMENTS",
+    "DB2_LITERALS_AND_COMMENTS",
     "DEFAULT_SPAN_SETTINGS",
     "QUOTED_IDENTIFIERS",
     "ROUTINE_BODY_OPENER_RE",
@@ -503,6 +510,9 @@ MYSQL_COMMENTS_LITERALS_AND_IDENTIFIERS = comments_literals_and_identifiers_for(
 POSTGRES_COMMENTS_LITERALS_AND_IDENTIFIERS = comments_literals_and_identifiers_for(
     "postgresql", DEFAULT_SPAN_SETTINGS
 )
+# Db2's own reading: the unknown-engine forms with a backslash an ordinary character in a
+# string (``'C:\'`` is closed), as Db2 reads one whatever its settings (#2537).
+DB2_LITERALS_AND_COMMENTS = _grammar("db2", False, DEFAULT_SPAN_SETTINGS)
 
 
 def _end_quoted_identifiers(text: str, start: int, opener: str) -> int:
