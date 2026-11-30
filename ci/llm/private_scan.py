@@ -30,8 +30,10 @@ value after a ``token`` or ``api_key`` name with ``key:`` or in a Markdown table
 only when it looks like a secret (a known token format, or any piece that is not a
 word or an identifier: a digit, a symbol, a random run of letters; or three or more
 joined words outside the operation vocabulary, #2182), so design prose such as
-"Validate a token: GetItem ..." is no finding. The bare-key rule is never
-narrowed, whatever field a value sits under (#2209). Every other key name (passwords,
+"Validate a token: GetItem ..." is no finding. No field name narrows the bare-key
+rule (#2209); it skips only an exact value on the reviewed allowlist
+(``src/shared/secret_scan_allowlist.toml``) under one of its entry's fields (#2212).
+Every other key name (passwords,
 ``secret_key``, ``private_key`` ...) stays strict, and so does the collector's scan of
 routine bodies, which keeps the default. A JSON escape (``\\n``, ``\\t``, ``\\u2014``, an
 escaped backslash) right before an address does not hide it.
