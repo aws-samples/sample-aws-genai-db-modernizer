@@ -2084,5 +2084,7 @@ class CollectorOutputContract(BaseModel):
         for key in DEFINITION_LISTS:
             for item in getattr(schema, key) or []:
                 if item.definition:
-                    item.definition = redact_definition(item.definition, engine, settings)
+                    item.definition = redact_definition(
+                        item.definition, engine, settings, language=getattr(item, "language", None)
+                    )
         return self

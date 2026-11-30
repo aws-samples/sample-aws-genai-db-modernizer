@@ -485,3 +485,99 @@ def test_db2_redaction_masks_both_readings_of_a_backslash(prefix: str, body: str
             if word not in before or any(s <= at < e for s, e in strings):
                 assert word not in out, (redact.__name__, text, out, word)
         assert redact(out, "db2") == out
+
+
+# -- PL/Python and PL/v8 bodies quote strings with " too (#2540) -----------------------
+#
+# Main read every body as SQL, where a "..." is a name. The same body in a PL/pgSQL
+# function still reads that way, so its redaction stands for main's here: nothing it
+# masks may show. Each string the body's own language reads (an independent scan below)
+# must be masked too.
+
+_PL_SOUP = [
+    '"',
+    "'",
+    "`",
+    "\\",
+    '\\"',
+    '"""',
+    "'''",
+    " ",
+    _SECRET,
+    "x",
+    " = ",
+    "+",
+    "(",
+    ")",
+    ",",
+    "#",
+    "\n",
+    "-- ",
+    "/*",
+    "*/",
+]
+_PL_LANGUAGES = st.sampled_from(["plpython3u", "plv8"])
+
+
+def _pl_strings(body: str) -> list[tuple[int, int]]:
+    """Each string Python or JavaScript reads in ``body``: ``"``, ``'`` and backtick
+    strings with a backslash escaping the next character, triple-quoted ones, and a
+    quote left open running to the end."""
+    out = []
+    i = 0
+    while i < len(body):
+        ch = body[i]
+        if ch not in "'\"`":
+            i += 1
+            continue
+        closer = body[i : i + 3] if ch in "'\"" and body.startswith(ch * 3, i) else ch
+        k = i + len(closer)
+        while k < len(body) and not body.startswith(closer, k):
+            k += 2 if body[k] == "\\" else 1
+        end = min(k + len(closer), len(body))
+        out.append((i, end))
+        i = end
+    return out
+
+
+@settings(max_examples=scaled(2000), deadline=None, suppress_health_check=list(HealthCheck))
+@given(_PL_LANGUAGES, st.booleans(), st.lists(st.sampled_from(_PL_SOUP), max_size=30))
+@example("plpython3u", False, ["return ", '"', _SECRET, '"'])
+@example("plv8", True, ["return ", "`", _SECRET, "`"])
+# A string after what SQL reads as a comment that runs to the end of the body.
+@example("plpython3u", True, ["x ", "-- ", '"', _SECRET, '"'])
+@example("plv8", False, ["x ", "/*", " ", '"', _SECRET, '"'])
+def test_pl_bodies_mask_every_string_of_their_language(
+    language: str, named: bool, pieces: list[str]
+) -> None:
+    """Every value main's reading of the body masks stays masked, and every value the
+    body's own language reads in a string is masked, the language named in the text or
+    given as the routine's."""
+    head = "CREATE FUNCTION f() RETURNS text "
+    body, marks = _with_secrets("return " + "".join(pieces))
+    clause = f"LANGUAGE {language} " if named else ""
+    text = f"{head}{clause}AS $function$ {body} $function$"
+    reference = f"{head}LANGUAGE plpgsql AS $function$ {body} $function$"
+    offset = len(f"{head}{clause}AS $function$ ")
+    strings = [(offset + s, offset + e) for s, e in _pl_strings(body)]
+    given = None if named else language
+
+    def as_definition(sql: str) -> str:
+        return redact_definition(sql, "postgresql", language=given)
+
+    def as_query(sql: str) -> str:
+        return redact_literals(sql, "postgresql")
+
+    def main_definition(sql: str) -> str:
+        return redact_definition(sql, "postgresql")
+
+    # Query text has no routine row: there the text names the language.
+    pairs = [(as_query, as_query)] if named else []
+    for redact, main_redact in pairs + [(as_definition, main_definition)]:
+        out = redact(text)
+        before = main_redact(reference)
+        for word, at in marks:
+            inside = any(s <= offset + at < e for s, e in strings)
+            if word not in before or inside:
+                assert word not in out, (redact.__name__, text, out, word)
+        assert redact(out) == out
