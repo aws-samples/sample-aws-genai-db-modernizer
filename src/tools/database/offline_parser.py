@@ -652,7 +652,14 @@ def _redacted_definitions(items: object, source_engine: str) -> object:
         return items
     return [
         (
-            {**item, "definition": redact_definition(item["definition"], source_engine)}
+            {
+                **item,
+                "definition": redact_definition(
+                    item["definition"],
+                    source_engine,
+                    language=item["language"] if isinstance(item.get("language"), str) else None,
+                ),
+            }
             if isinstance(item, dict) and isinstance(item.get("definition"), str)
             else item
         )

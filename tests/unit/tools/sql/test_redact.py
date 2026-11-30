@@ -20,9 +20,11 @@ from src.tools.sql.facade import read_sql
 from src.tools.sql.query_facts import QueryFacts, query_facts
 from src.tools.sql.query_tags import statement_tags
 from src.tools.sql.redact import (
+    redact_collector_output,
     redact_comment,
     redact_definition,
     redact_literals,
+    redact_values,
     scrub_comment,
 )
 from tests.fixtures.pii_collections import ENGINES, leaked, pii_texts
@@ -408,6 +410,93 @@ class TestDb2Backslashes:
     ) -> None:
         assert redact_definition(text, "db2") == definition
         assert redact_literals(text, "db2") == query
+
+
+def _function(language: str, body: str, *, after: bool = False) -> str:
+    """A PostgreSQL function's ``CREATE`` text, ``LANGUAGE`` before or after its body."""
+    head = "CREATE OR REPLACE FUNCTION public.f()\n RETURNS text\n"
+    if after:
+        return f"{head}AS $function$ {body} $function$ LANGUAGE {language};"
+    return f"{head} LANGUAGE {language}\nAS $function$ {body} $function$"
+
+
+class TestPlPythonAndPlV8Bodies:
+    """A PL/Python or PL/v8 body quotes a string with ``"`` as well as ``'``, so each of
+    its double-quoted strings is masked; a SQL or PL/pgSQL body's ``"..."`` stays a
+    name (#2540)."""
+
+    @pytest.mark.parametrize(
+        ("language", "body"),
+        [
+            ("plpython3u", 'return "Zeta Q 4111"'),
+            ("plpythonu", 'return "Zeta Q 4111"'),
+            ("'plpython3u'", 'return "Zeta Q 4111"'),
+            ("plpython3u", 'return "a \\"b\\" Zeta Q 4111"'),
+            ("plpython3u", 'return """a "b" Zeta Q 4111"""'),
+            ("plpython3u", "x = 'it' + \"'s Zeta Q 4111\""),
+            ("plv8", 'return "Zeta Q 4111";'),
+            ("plv8", "return `a ${x} Zeta Q 4111`;"),
+        ],
+    )
+    @pytest.mark.parametrize("after", [False, True])
+    def test_a_double_quoted_string_is_masked(self, language: str, body: str, after: bool) -> None:
+        text = _function(language, body, after=after)
+        for redact in (redact_definition, redact_literals):
+            out = redact(text, "postgresql")
+            assert "Zeta" not in out and "4111" not in out, (redact.__name__, out)
+            assert redact(out, "postgresql") == out
+            assert "public.f()" in out
+
+    @pytest.mark.parametrize("language", ["PLPYTHON3U", "plv8", "PL/Python"])
+    def test_the_routine_language_names_the_body_language(self, language: str) -> None:
+        # The collector records each routine's language; the text need not name it.
+        text = 'CREATE FUNCTION f() RETURNS text AS $$ return "Zeta Q 4111" $$'
+        out = redact_definition(text, "postgresql", language=language)
+        assert "Zeta" not in out
+        assert redact_definition(out, "postgresql", language=language) == out
+
+    def test_a_do_block_in_query_text_is_read_in_its_language(self) -> None:
+        text = 'DO LANGUAGE plpython3u $$ plpy.notice("Zeta Q 4111") $$'
+        assert "Zeta" not in redact_literals(text, "postgresql")
+
+    def test_a_collection_passes_each_routine_language(self) -> None:
+        payload = {
+            "metadata": {"source_database": {"engine": "postgresql"}},
+            "database_schema": {
+                "procedures": [
+                    {
+                        "procedure_id": "public.f",
+                        "language": "PLPYTHON3U",
+                        "definition": 'CREATE FUNCTION f() RETURNS text AS $$ return "Zeta" $$',
+                    }
+                ]
+            },
+        }
+        out = redact_collector_output(payload)
+        assert "Zeta" not in out["database_schema"]["procedures"][0]["definition"]
+        assert "Zeta" not in json.dumps(redact_values(payload, "postgresql"))
+
+    @pytest.mark.passes_on_main  # what must not change
+    @pytest.mark.parametrize(
+        "text",
+        [
+            _function("plpgsql", 'BEGIN RETURN (SELECT "Zeta" FROM t); END;'),
+            _function("sql", 'SELECT "Zeta" FROM t'),
+            'CREATE VIEW v AS SELECT "Zeta" FROM t',
+            'CREATE FUNCTION "Zeta".f() RETURNS text LANGUAGE plpython3u AS $$ return 1 $$',
+        ],
+    )
+    def test_a_double_quoted_name_outside_such_a_body_is_kept(self, text: str) -> None:
+        assert '"Zeta"' in redact_definition(text, "postgresql")
+
+    @pytest.mark.parametrize("language", ["SQL", "PLPGSQL", None])
+    def test_a_sql_routine_language_keeps_its_names(self, language: str | None) -> None:
+        text = 'CREATE FUNCTION f() RETURNS text AS $$ SELECT "Zeta" FROM t $$'
+        assert '"Zeta"' in redact_definition(text, "postgresql", language=language)
+
+    @pytest.mark.passes_on_main  # what must not change
+    def test_a_mysql_double_quoted_string_is_masked_as_before(self) -> None:
+        assert "Zeta" not in redact_definition('select "Zeta" from t', "mysql")
 
 
 class TestSeededValues:

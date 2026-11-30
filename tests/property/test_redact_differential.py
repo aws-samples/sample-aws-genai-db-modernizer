@@ -6,12 +6,14 @@
 ``src/tools/sql/redact_baseline.py`` is main's redaction, pinned
 (``tests/unit/tools/sql/test_redact_baseline_pinned.py``). The public redaction masks the
 union of what it masks and what the newer readings mask (Db2's own reading of a
-backslash, #2537). This test checks the union against the baseline differentially, on
-generated text in every dialect, Db2 with dynamic SQL (``EXECUTE``, ``EXECUTE
-IMMEDIATE``, ``PREPARE``) and strings ending in a backslash, whole or cut. No secret word
-the baseline does not show is shown, whole or in part (any 3-character piece), in query
-or definition mode, and redacting the result again changes nothing wherever it does for
-the baseline. The values are synthetic.
+backslash, #2537; a PL/Python or PL/v8 body's own strings, #2540). This test checks the
+union against the baseline differentially, on generated text in every dialect: Db2 with
+dynamic SQL (``EXECUTE``, ``EXECUTE IMMEDIATE``, ``PREPARE``) and strings ending in a
+backslash, and PL/Python and PL/v8 bodies with their language named in the text or
+recorded for the routine, whole or cut. No secret word the baseline does not show is
+shown, whole or in part (any 3-character piece), in query or definition mode, and
+redacting the result again changes nothing wherever it does for the baseline. The
+values are synthetic.
 """
 
 from __future__ import annotations
@@ -115,3 +117,50 @@ def test_redaction_never_shows_what_mains_redaction_masks(
         # backslash (#2636); where it is, so is the union.
         if baseline(before, engine, reading) == before:
             assert public(out, engine, reading) == out, (public.__name__, engine, text, out)
+
+
+_PL_SOUP = [*_SOUP, "`", '"""', "'''", '\\"', "#", "//", "+", "plpy.execute(", "${"]
+_PL_BODY = st.tuples(
+    st.lists(st.sampled_from(_PL_SOUP), max_size=30).map("".join), st.floats(0, 2)
+).map(lambda pair: pair[0][: round(len(pair[0]) * pair[1])] if pair[1] < 1 else pair[0])
+_PL_SHAPES = st.sampled_from(
+    [
+        "CREATE FUNCTION f() RETURNS text LANGUAGE {lang} AS $function$ {body} $function$",
+        "CREATE FUNCTION f() RETURNS text AS $$ {body} $$ LANGUAGE {lang};",
+        "DO LANGUAGE {lang} $$ {body} $$",
+        "DO $${body}$$ LANGUAGE {lang}",
+        "CREATE FUNCTION f() RETURNS text AS $$ {body} $$",
+    ]
+)
+
+
+@settings(max_examples=scaled(3000), deadline=None, suppress_health_check=list(HealthCheck))
+@given(st.sampled_from(["plpython3u", "plv8"]), _PL_SHAPES, _PL_BODY, st.booleans())
+# The review of #2635: a PL/v8 body where main's confirming passes mask what the PL
+# reading alone shows, whole and cut.
+@example("plv8", "DO $${body}$$ LANGUAGE {lang}", "'\\'\"'``\"'\"'\\''\"'\"\x01)", False)
+@example("plv8", "DO LANGUAGE {lang} $${body}", "'\\'\"'``\"'\"'\\''\"'\"\x01", False)
+@example("plpython3u", "DO LANGUAGE {lang} $$ {body} $$", 'return "\x01"', False)
+def test_pl_redaction_never_shows_what_mains_redaction_masks(
+    language: str, shape: str, body: str, recorded: bool
+) -> None:
+    text, words = _with_secrets(shape.format(lang=language, body=body))
+    given_language = language if recorded else None
+    cases = [
+        (
+            lambda t: redact.redact_definition(t, "postgresql", language=given_language),
+            lambda t: redact_baseline.redact_definition(t, "postgresql"),
+        ),
+        (
+            lambda t: redact.redact_literals(t, "postgresql"),
+            lambda t: redact_baseline.redact_literals(t, "postgresql"),
+        ),
+    ]
+    for public, baseline in cases:
+        out = public(text)
+        before = baseline(text)
+        for word in words:
+            if word not in before:
+                assert not _shown_part(word, out, words), (text, before, out, word)
+        if baseline(before) == before:
+            assert public(out) == out, (text, out)

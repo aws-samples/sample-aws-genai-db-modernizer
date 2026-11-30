@@ -206,3 +206,35 @@ def test_routing_reads_the_redacted_text_as_it_read_the_collected_one(
         collected = _routing(pii_collection(engine))
     assert len(redacted) == len(collected) >= len(pii_texts(engine)) - 1
     assert redacted == collected
+
+
+class TestRoutineLanguage:
+    """A PostgreSQL routine's language, as the collection records it, tells redaction its
+    body quotes strings with ``"`` too (PL/Python, PL/v8), whatever the text names
+    (#2540). Each ingest path passes it."""
+
+    _BODY = 'CREATE FUNCTION usp_flag() RETURNS text AS $$ return "Zeta Q 4111" $$'
+
+    def _raw(self) -> dict[str, Any]:
+        raw = pii_collection("db2")
+        raw["metadata"] = {"engine": "postgresql", "version": "PostgreSQL 16.4"}
+        raw["procedures"][0] = {
+            **raw["procedures"][0],
+            "language": "PLPYTHON3U",
+            "definition": self._BODY,
+        }
+        return raw
+
+    def test_the_offline_parser_reads_the_routine_language(self) -> None:
+        parsed = parse_offline_collection(self._raw())
+        assert "Zeta" not in json.dumps(parsed["procedures"])
+
+    def test_the_contract_reads_the_routine_language(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        with monkeypatch.context() as patch:
+            keep_literals(patch)
+            parsed = parse_offline_collection(self._raw())
+            old = build_offline_collector_output(parsed, job_id="j", database_name=DB, s3_key="x")
+        [procedure] = old["database_schema"]["procedures"]
+        assert "Zeta" in procedure["definition"] and procedure["language"] == "PLPYTHON3U"
+        loaded = load_contract(CollectorOutputContract, old, artifact="old")
+        assert "Zeta" not in loaded.model_dump_json()
