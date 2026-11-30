@@ -15,7 +15,9 @@ skills state the rule (:data:`EXAMPLE_VALUE_RULE`, word for word), and
 - an email at a domain RFC 2606 reserves: ``example.com``, ``example.org``,
   ``example.net`` or a subdomain of one, or any name under the ``.example``,
   ``.test``, ``.invalid`` or ``.localhost`` top-level domains
-  (:func:`is_example_domain`).
+  (:func:`is_example_domain`);
+- the one example content hash (:data:`EXAMPLE_HASH_VALUE`), only under one of
+  :data:`EXAMPLE_HASH_FIELDS`, through the scan's reviewed allowlist (#2640).
 """
 
 from __future__ import annotations
@@ -37,6 +39,41 @@ EXAMPLE_CREDENTIAL_RULE = (
     "A column that holds a credential (a `*_token`, `token_hash`, `*_password`, `*_secret` or "
     "`*_key` column) gets a placeholder such as `<token>`, `<password>` or `<secret>`, never a "
     "made-up value; a number, a date or a flag keeps its own type."
+)
+
+#: The one example content hash a designer copies (#2640). It reads as words, so it is
+#: plainly no secret, but it has the bare-key rule's shape (40 characters, mixed case, a
+#: digit, not hex), so ``src/shared/secret_scan_allowlist.toml`` lists its digest under
+#: :data:`EXAMPLE_HASH_FIELDS`, and the scan skips it there and nowhere else.
+EXAMPLE_HASH_VALUE = "EXAMPLE0hash0placeholder0copy0this0value"  # pragma: allowlist secret
+
+#: The column names the fixed hash may sit under: the allowlist entry's ``fields``.
+EXAMPLE_HASH_FIELDS = (
+    "content_hash",
+    "sha",
+    "sha1",
+    "sha256",
+    "original_sha1",
+    "original_content_sha",
+    "etag",
+    "checksum",
+    "digest",
+    "md5",
+    "url_md5",
+)
+
+#: The same rule for the columns that hold a content hash, stated right after the
+#: credential one: one fixed value, never an invented one (#2212, #2640).
+EXAMPLE_HASH_RULE = (
+    "A column that holds a content hash, checksum, digest or ETag gets one fixed value, "
+    "copied exactly and never invented, only as a plain field value in a document or record "
+    f'example, written `"content_hash": "{EXAMPLE_HASH_VALUE}"` (quoted or not) under the '
+    "column's own name when that is "
+    + ", ".join(f"`{name}`" for name in EXAMPLE_HASH_FIELDS[:-1])
+    + f" or `{EXAMPLE_HASH_FIELDS[-1]}`. A key, a command, a query parameter or an operator "
+    "value takes `<hash>` instead, and so does a hash column with any other name. A password "
+    "or other credential column (`password_hash`, `token_hash`, or any column whose name holds "
+    "pass, pwd, secret, token, key, cred or auth) never takes the fixed value."
 )
 
 #: The documentation address ranges, the only IPs an example may use.

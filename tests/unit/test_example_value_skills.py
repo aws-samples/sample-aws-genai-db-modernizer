@@ -9,7 +9,11 @@ from pathlib import Path
 
 import pytest
 
-from src.shared.example_values import EXAMPLE_CREDENTIAL_RULE, EXAMPLE_VALUE_RULE
+from src.shared.example_values import (
+    EXAMPLE_CREDENTIAL_RULE,
+    EXAMPLE_HASH_RULE,
+    EXAMPLE_VALUE_RULE,
+)
 
 REPO = Path(__file__).resolve().parents[2]
 SKILLS = REPO / "src" / "skills"
@@ -36,8 +40,9 @@ def test_the_skill_never_asks_for_realistic_or_plausible_values(skill: str) -> N
 @pytest.mark.parametrize("engine", sorted(DESIGNER_SKILLS))
 def test_the_rule_sits_where_the_designer_writes_example_values(engine: str) -> None:
     """In the skill and in the design command's step 3, word for word, with the
-    credential-column sentence right after it (#2053)."""
-    both = f"{EXAMPLE_VALUE_RULE} {EXAMPLE_CREDENTIAL_RULE}"
+    credential-column sentence right after it (#2053) and the content-hash one after
+    that (#2640)."""
+    both = f"{EXAMPLE_VALUE_RULE} {EXAMPLE_CREDENTIAL_RULE} {EXAMPLE_HASH_RULE}"
     assert both in (SKILLS / DESIGNER_SKILLS[engine]).read_text(encoding="utf-8")
     command = (COMMANDS / f"design-schema-{engine}.md").read_text(encoding="utf-8")
     step3 = command[command.index("3. **Design the schema**") : command.index("4. **")]
@@ -49,4 +54,4 @@ def test_the_documentdb_output_field_states_the_rule_itself() -> None:
     field_line = next(
         line for line in text.splitlines() if line.startswith("- `document_examples`")
     )
-    assert EXAMPLE_VALUE_RULE in field_line and EXAMPLE_CREDENTIAL_RULE in field_line
+    assert f"{EXAMPLE_VALUE_RULE} {EXAMPLE_CREDENTIAL_RULE} {EXAMPLE_HASH_RULE}" in field_line
