@@ -28,7 +28,9 @@ a token: GetItem ...") is no finding. Every other key name (password, secret,
 assignments and JSON keys stay strict.
 
 A finding names its kind and line, never the value. A designer's example values are
-allowed exactly as ``src/shared/example_values.py`` defines them (#2053).
+allowed exactly as ``src/shared/example_values.py`` defines them (#2053). A bare secret
+key is skipped only when its exact value is on the reviewed allowlist under one of its
+entry's fields (``src/shared/secret_scan_allowlist.py``, #2212).
 
 The key-value scan runs in two passes, and every result is their union (#2595): main's
 rules as they were (``src/shared/secret_scan_baseline.py``), then this module's rules,
@@ -36,8 +38,10 @@ which read a value whole where main's cut it short (#2247, #2260), YAML block sc
 values inside arrays and objects and unclosed quotes (#2263), and SQL quoting in the
 source dialect and dynamic SQL (#2262). A baseline hit is added wherever a hit of this
 module's rules of the same kind does not already cover it, and ``credential_spans``
-merges main's spans in, so the newer rules can only add masking or findings.
-``tests/property/test_secret_scan_differential.py`` checks it.
+merges main's spans in, so the newer rules can only add masking or findings. The one
+exception is a listed example value (#2212), which is neither found nor masked though
+main's bare-key rule finds it. ``tests/property/test_secret_scan_differential.py``
+checks it, with that exception for exactly the listed values.
 """
 
 from __future__ import annotations
@@ -50,6 +54,7 @@ from bisect import bisect_left, bisect_right
 from collections.abc import Iterable, Iterator
 from typing import Any, NamedTuple
 
+from src.shared import secret_scan_allowlist as _allowlist
 from src.shared import secret_scan_baseline as _baseline
 from src.shared.example_values import (
     is_documentation_address,
@@ -1413,7 +1418,7 @@ def _rule_line_hits(
     found += [
         ("bare secret key", m.span())
         for m in _BARE_KEY_RE.finditer(line)
-        if _bare_secret_key(m.group(0))
+        if _bare_secret_key(m.group(0)) and not _allowlist.listed(line, m.span())
     ]
     found += [
         ("Public IP (ipv4)", m.span())
@@ -1528,11 +1533,17 @@ def credential_spans(text: str, source_engine: str | None = None) -> list[tuple[
         return []
     dialect = span_dialect(source_engine)
     spans: list[tuple[int, int]] = []
+    listed: set[tuple[int, int]] = set()
     offset = 0
     lines = text.splitlines(keepends=True)
     tables = _multiline_hits([line.rstrip("\r\n") for line in lines])
     for index, line in enumerate(lines):
         body = line.rstrip("\r\n")
+        listed |= {
+            (offset + m.start(), offset + m.end())
+            for m in _BARE_KEY_RE.finditer(body)
+            if _allowlist.listed(body, m.span())
+        }
         hits = _rule_line_hits(body, emails=False, plugins=False, to_line_end=True, dialect=dialect)
         hits += [(kind, span) for kind, span, _ in tables.get(index, [])]
         found = [span for _kind, span in hits if span is not None]
@@ -1540,8 +1551,9 @@ def credential_spans(text: str, source_engine: str | None = None) -> list[tuple[
         found += [m.span("v") for m in _URL_PASSWORD_RE.finditer(body)]
         spans += [(offset + a, offset + b) for a, b in found if b > a]
         offset += len(line)
-    # Main's spans too: the union never masks less than main (#2595).
-    spans += _baseline.credential_spans(text)
+    # Main's spans too: the union never masks less than main (#2595), but for a listed
+    # example value (#2212), which main's bare-key rule masks on its own.
+    spans += [span for span in _baseline.credential_spans(text) if span not in listed]
     merged: list[tuple[int, int]] = []
     for start, end in sorted(spans):
         if merged and start <= merged[-1][1]:
