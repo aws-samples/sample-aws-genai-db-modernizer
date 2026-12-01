@@ -209,11 +209,18 @@ def routing_drift_line(changed: list[str], files: set[str] | None) -> str:
 def _visible(body: str, keep_spans: bool = False) -> str:
     """The body as the checks read it: newlines normalised; comments, code spans, fenced
     and indented code removed (``keep_spans`` leaves the code spans in place)."""
+    return "\n".join(line for _, line in visible_lines(body, keep_spans))
+
+
+def visible_lines(body: str, keep_spans: bool = False) -> list[tuple[int, str]]:
+    """``(index, text)`` for each line the checks read, ``index`` being the line's
+    position in the body split on its normalised newlines (``scripts/maint.py`` writes a
+    result line next to the verdict line it found here)."""
     text = body.replace("\r\n", "\n").replace("\r", "\n")
-    out: list[str] = []
+    out: list[tuple[int, str]] = []
     fence: str | None = None
     in_comment = False
-    for line in text.split("\n"):
+    for index, line in enumerate(text.split("\n")):
         if fence is not None:
             m = _FENCE.match(line)
             if m and m.group(1) == fence:
@@ -238,8 +245,8 @@ def _visible(body: str, keep_spans: bool = False) -> str:
         line = re.sub(r"<!--.*?-->", "", line)
         if "<!--" in line:
             line, in_comment = line.split("<!--", 1)[0], True
-        out.append(line.replace("\x00", "<!--"))
-    return "\n".join(out)
+        out.append((index, line.replace("\x00", "<!--")))
+    return out
 
 
 def stated_verdicts(body: str) -> dict[str, set[str]]:
