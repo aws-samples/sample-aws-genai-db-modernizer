@@ -1,7 +1,7 @@
 "FormatVersion","v1.0"
 "Disclaimer","This pricing list is for informational purposes only. All prices are subject to the additional terms included in the pricing pages on http://aws.amazon.com. All Free Tier prices are also subject to the terms included at https://aws.amazon.com/free/"
-"Publication Date","2026-11-04T01:29:49Z"
-"Version","20261104012949"
+"Publication Date","2026-11-23T17:51:23Z"
+"Version","20261123175123"
 "OfferCode","AmazonDocDB"
 "SKU","OfferTermCode","RateCode","TermType","PriceDescription","EffectiveDate","StartingRange","EndingRange","Unit","PricePerUnit","Currency","Product Family","serviceCode","Location","Location Type","Instance Type","Current Generation","Instance Family","vCPU","Physical Processor","Clock Speed","Memory","Instance Storage","Network Performance","Processor Architecture","Storage Media","Volume Type","Min Volume Size","Max Volume Size","Engine Code","Database Engine","Group","Group Description","usageType","operation","Engine_Major_Version","Enhanced Networking Supported","Instance Type Family","Normalization Size Factor","Processor Features","Region Code","serviceName","Storage Type","Volume_Optimization","Year_Number"
 "772AQPZNUUFB9TKD","JRTCKXETXF","772AQPZNUUFB9TKD.JRTCKXETXF.6YS6EN2CT7","OnDemand","$0.26315 per db.r6g.large instance hour (or partial hour) running Amazon DocumentDB","2026-11-01","0","Inf","Hrs","0.2631500000","USD","Database Instance","AmazonDocDB","US East (N. Virginia)","AWS Region","db.r6g.large","Yes","Memory optimized","2","AWS Graviton2","Up to 3.1 GHz","16 GiB","EBS-Only","Up to 10 Gigabit","64-bit",,"General Purpose",,,"23","Amazon DocumentDB",,,"InstanceUsage:db.r6g.large","CreateDBInstance:0023",,,"R6G","4",,"us-east-1","Amazon DocumentDB (with MongoDB compatibility)","Standard","General",
