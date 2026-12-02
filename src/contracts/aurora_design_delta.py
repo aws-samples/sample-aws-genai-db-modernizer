@@ -72,6 +72,15 @@ _MYSQL_BASES = (
     | {"double precision", "national char", "national varchar"}
 )
 _PG_SUFFIXES = frozenset({"", "with time zone", "without time zone"})
+# The fields an Aurora PostgreSQL INTERVAL may name (INTERVAL DAY TO SECOND(6), #2606),
+# only after INTERVAL.
+_PG_INTERVAL_FIELDS = frozenset(
+    {
+        "year", "month", "day", "hour", "minute", "second", "year to month", "day to hour",
+        "day to minute", "day to second", "hour to minute", "hour to second",
+        "minute to second",
+    }
+)  # fmt: skip
 _MYSQL_SUFFIXES = frozenset({"", "unsigned", "signed", "zerofill", "unsigned zerofill"})
 ENGINE_TYPE_RULES = {
     "aurora_postgresql": (_PG_BASES, _PG_SUFFIXES, True),
@@ -191,7 +200,17 @@ def _type_error(engine: str | None, normalized: str) -> str | None:
             reasons.append(f"'{' '.join(words)}' is not an {name} type")
             continue
         suffix = " ".join([*words[base_len:], *post])
-        if suffix not in suffixes:
+        interval_fields = (
+            name == "aurora_postgresql" and words[:base_len] == ["interval"] and not post
+        )
+        if interval_fields and suffix in _PG_INTERVAL_FIELDS:
+            # PostgreSQL takes one precision, on SECOND only: INTERVAL DAY(2), INTERVAL
+            # YEAR TO MONTH(3) and INTERVAL DAY TO SECOND(6,2) fail CREATE TABLE.
+            params = shape.group("params")
+            if params and (not suffix.endswith("second") or "," in params):
+                reasons.append(f"'{suffix}' takes one precision, on SECOND only")
+                continue
+        elif suffix not in suffixes:
             reasons.append(f"'{suffix}' is not a valid {name} type modifier")
             continue
         if shape.group("arrays") and not arrays_ok:
@@ -212,7 +231,7 @@ def validate_aurora_type(value: str, engine: str | None = None) -> str:
     A type is an allowlisted base type name for the engine (``BIGINT``,
     ``VARCHAR``, ``DOUBLE PRECISION``, ...), an optional ``(n)`` / ``(p, s)``,
     an engine-specific suffix (``WITH TIME ZONE`` on PostgreSQL, ``UNSIGNED``
-    on MySQL) and, on PostgreSQL, ``[]`` arrays; or, on MySQL, ``ENUM`` /
+    on MySQL; an interval's fields, ``INTERVAL DAY TO SECOND(6)``, on PostgreSQL) and, on PostgreSQL, ``[]`` arrays; or, on MySQL, ``ENUM`` /
     ``SET`` with quoted literals (capped in count and length); or, checked for Aurora
     PostgreSQL only, a double-quoted ``"schema"."type"`` of two plain identifiers (an
     enum step 1 creates, #1834). ``engine=None``

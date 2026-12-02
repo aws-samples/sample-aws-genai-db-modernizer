@@ -329,8 +329,14 @@ _COLUMN_TYPE = rf"(?:\[\w+\](?!\s*\.)|\w+)(?:\s*{_TYPE_PARAMS})?(?:\s+unsigned)?
 # ZONE. DBMS_METADATA.GET_DDL writes a space before the precision: TIMESTAMP (6); Oracle
 # also takes TIMESTAMP(6)WITH TIME ZONE, with no space after it.
 _TIME_ZONE = r"WITH(?:\s+LOCAL)?\s+TIME\s+ZONE\b"
+# INTERVAL DAY [(p)] TO SECOND [(s)] and INTERVAL YEAR [(p)] TO MONTH (#2606).
+_ORACLE_INTERVAL = (
+    rf"INTERVAL\s+(?:DAY(?:\s*{_TYPE_PARAMS})?\s*TO\s+SECOND\b(?:\s*{_TYPE_PARAMS})?"
+    rf"|YEAR(?:\s*{_TYPE_PARAMS})?\s*TO\s+MONTH\b)"
+)
 _ORACLE_COLUMN_TYPE = (
-    rf"LONG\s+RAW\b|\w+(?:\s*{_TYPE_PARAMS}(?:\s*{_TIME_ZONE})?|(?:\s+{_TIME_ZONE})?)"
+    rf"{_ORACLE_INTERVAL}|LONG\s+RAW\b"
+    rf"|\w+(?:\s*{_TYPE_PARAMS}(?:\s*{_TIME_ZONE})?|(?:\s+{_TIME_ZONE})?)"
 )
 # PostgreSQL's multi-word types (#2594): character varying, bit varying, double
 # precision, time[stamp] [(p)] with[out] time zone, interval with its fields (interval
@@ -368,7 +374,7 @@ def _written_type(raw: str) -> str:
     text = re.sub(r"^\[(\w+)\]", r"\1", text)
     text = re.sub(r"\s+\(", "(", text)
     text = re.sub(r"\s*\[\s*(\d*)\s*\]", r"[\1]", text)
-    return re.sub(r"\)(?=WITH\b)", ") ", text, flags=re.IGNORECASE)
+    return re.sub(r"\)(?=(?:WITH|TO)\b)", ") ", text, flags=re.IGNORECASE)
 
 
 def _base_type(column_type: str, dialect: str) -> str:
@@ -416,7 +422,10 @@ def _parse_column(part: str, ordinal: int, dialect: str = "mysql") -> dict | Non
 
     # Extract max_length. Recognize digit values and the T-SQL MAX keyword
     # (varchar(MAX) → unbounded → None).
-    len_match = re.search(r"\((\d+|MAX)", col_type_full, re.IGNORECASE)
+    # An interval's parentheses hold its precisions, not a length (#2606).
+    len_match = (
+        None if base_type == "interval" else re.search(r"\((\d+|MAX)", col_type_full, re.IGNORECASE)
+    )
     max_length: int | None = None
     if len_match:
         token = len_match.group(1).upper()
