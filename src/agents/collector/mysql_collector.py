@@ -186,6 +186,15 @@ _TYPE_MAP: dict[str, NormalizedDataType] = {
     "bit": NormalizedDataType.integer,
     "time": NormalizedDataType.string,
     "year": NormalizedDataType.integer,
+    # A PostgreSQL DDL upload's multi-word types (#2594), as ddl_parser names them; the
+    # same normalization as the live PostgreSQL collector's.
+    "character varying": NormalizedDataType.string,
+    "character": NormalizedDataType.string,
+    "double precision": NormalizedDataType.floating_point,
+    "timestamp with time zone": NormalizedDataType.timestamp,
+    "timestamp without time zone": NormalizedDataType.timestamp,
+    "time with time zone": NormalizedDataType.string,
+    "time without time zone": NormalizedDataType.string,
 }
 
 

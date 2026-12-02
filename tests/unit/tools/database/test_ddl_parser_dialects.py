@@ -541,9 +541,13 @@ class TestScriptedTypes:
         assert cols["Code"]["is_nullable"] == "NO"
 
     def test_a_bracketed_alias_type_is_not_read_as_its_schema(self) -> None:
+        """#2594: the alias type is the whole qualified name, never its schema's."""
         ddl = "CREATE TABLE [t] ([a] [dbo].[Phone] NULL, [b] [int] NULL);"
         (table,) = parse_ddl(ddl, "app", dialect="sqlserver")
-        assert [(c["column_name"], c["column_type"]) for c in table["columns"]] == [("b", "int")]
+        assert [(c["column_name"], c["column_type"]) for c in table["columns"]] == [
+            ("a", "dbo.Phone"),
+            ("b", "int"),
+        ]
 
     def test_ssms_primary_key_drops_the_sort_order(self) -> None:
         (table,) = parse_ddl(_SSMS_TABLE, "app", dialect="sqlserver")
@@ -678,8 +682,9 @@ class TestQuotedNamesAndSpacing:
 
 
 class TestUnreadablePartsAreReported:
+    @pytest.mark.passes_on_main  # #2594 changed only the unreadable example
     def test_a_column_it_cannot_read_is_logged(self, caplog: pytest.LogCaptureFixture) -> None:
-        ddl = "CREATE TABLE [t] ([a] [dbo].[Phone] NULL, [b] [int] NULL);"
+        ddl = "CREATE TABLE [t] ([a] 'x' NULL, [b] [int] NULL);"
         with caplog.at_level("WARNING", logger="src.tools.database.ddl_parser"):
             (table,) = parse_ddl(ddl, "app", dialect="sqlserver")
         assert [c["column_name"] for c in table["columns"]] == ["b"]
@@ -709,4 +714,99 @@ class TestUnreadablePartsAreReported:
         ddl = "CREATE PROCEDURE p AS BEGIN CREATE TABLE #tmp ([a] [int]); END\nGO\n"
         with caplog.at_level("WARNING", logger="src.tools.database.ddl_parser"):
             assert parse_ddl(ddl, "app", dialect="sqlserver") == []
+        assert not caplog.records
+
+
+# ---------------------------------------------------------------------------
+# #2594: PostgreSQL multi-word types and SQL Server alias types
+# ---------------------------------------------------------------------------
+
+
+class TestPostgresTypesKeepEveryWord:
+    @pytest.mark.parametrize(
+        "written,column_type,data_type",
+        [
+            ("timestamp(3) with time zone", "timestamp(3) with time zone",
+             "timestamp with time zone"),
+            ("TIMESTAMP WITHOUT TIME ZONE", "TIMESTAMP WITHOUT TIME ZONE",
+             "timestamp without time zone"),
+            ("time (0) with time zone", "time(0) with time zone", "time with time zone"),
+            ("character varying(255)", "character varying(255)", "character varying"),
+            ("character  varying", "character varying", "character varying"),
+            ("CHARACTER(4)", "CHARACTER(4)", "character"),
+            ("double precision", "double precision", "double precision"),
+            ("bit varying(8)", "bit varying(8)", "bit varying"),
+            ("interval day to second(3)", "interval day to second(3)", "interval day to second"),
+            ("interval year to month", "interval year to month", "interval year to month"),
+            ("integer[]", "integer[]", "array"),
+            ("varchar(20) [ ]", "varchar(20)[]", "array"),
+            ("text[][]", "text[][]", "array"),
+        ],
+    )  # fmt: skip
+    def test_the_whole_type_is_kept(self, written: str, column_type: str, data_type: str) -> None:
+        ddl = f'CREATE TABLE t (c {written} NOT NULL DEFAULT 1, "next" integer);'
+        (table,) = parse_ddl(ddl, "app", dialect="postgresql")
+        c, nxt = table["columns"]
+        assert (c["column_name"], c["column_type"], c["data_type"]) == ("c", column_type, data_type)
+        assert (c["is_nullable"], c["column_default"]) == ("NO", "1")
+        assert (nxt["column_name"], nxt["column_type"]) == ("next", "integer")
+
+    def test_the_issue_repro(self) -> None:
+        ddl = (
+            "CREATE TABLE t (a timestamp(3) with time zone, b character varying(255), "
+            "c double precision);"
+        )
+        (table,) = parse_ddl(ddl, "x", "postgresql")
+        assert [c["column_type"] for c in table["columns"]] == [
+            "timestamp(3) with time zone",
+            "character varying(255)",
+            "double precision",
+        ]
+        assert table["columns"][1]["max_length"] == 255
+
+    def test_a_column_named_like_a_type_word_is_still_a_column(self) -> None:
+        """``varying`` and ``precision`` are read as type words only right after the type."""
+        ddl = "CREATE TABLE t (character character(1), precision double precision, zone text);"
+        (table,) = parse_ddl(ddl, "x", "postgresql")
+        assert [(c["column_name"], c["column_type"]) for c in table["columns"]] == [
+            ("character", "character(1)"),
+            ("precision", "double precision"),
+            ("zone", "text"),
+        ]
+
+    @pytest.mark.passes_on_main  # the other dialects keep their parse
+    @pytest.mark.parametrize("dialect", ["mysql", "sqlserver"])
+    def test_postgres_type_words_are_postgres_only(self, dialect: str) -> None:
+        ddl = "CREATE TABLE t (c DOUBLE PRECISION, d INT);"
+        (table,) = parse_ddl(ddl, "app", dialect=dialect)
+        assert [c["column_type"] for c in table["columns"]] == ["DOUBLE", "INT"]
+
+
+class TestSqlServerAliasTypes:
+    @pytest.mark.parametrize(
+        "written",
+        ["dbo.Phone", "[dbo].[Phone]", "[dbo] . [Phone]", "dbo.[Phone]", "[sales].Phone"],
+    )
+    def test_a_schema_qualified_alias_type_is_kept_as_one_type(self, written: str) -> None:
+        ddl = f"CREATE TABLE [t] ([a] {written} NOT NULL, [b] [int] NULL);"
+        (table,) = parse_ddl(ddl, "app", dialect="sqlserver")
+        a, b = table["columns"]
+        assert a["column_name"] == "a"
+        assert a["column_type"].replace("sales", "dbo") == "dbo.Phone"
+        assert a["data_type"] == a["column_type"].lower()
+        assert (a["is_nullable"], a["max_length"]) == ("NO", None)
+        assert (b["column_name"], b["column_type"]) == ("b", "int")
+
+    def test_the_issue_repro(self) -> None:
+        ddl = "CREATE TABLE t (a dbo.Phone NULL, b int NULL);"
+        (table,) = parse_ddl(ddl, "x", "sqlserver")
+        assert [(c["column_name"], c["column_type"]) for c in table["columns"]] == [
+            ("a", "dbo.Phone"),
+            ("b", "int"),
+        ]
+
+    def test_no_warning_for_an_alias_type(self, caplog: pytest.LogCaptureFixture) -> None:
+        ddl = "CREATE TABLE [t] ([a] [dbo].[Phone] NULL, [b] [int] NULL);"
+        with caplog.at_level("WARNING", logger="src.tools.database.ddl_parser"):
+            parse_ddl(ddl, "app", dialect="sqlserver")
         assert not caplog.records
