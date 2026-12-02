@@ -783,9 +783,26 @@ def build_query_groups(data: SynthesisData) -> list[dict]:
         for ap in field_list(schema, "access_patterns"):
             source_tables = sorted(set(ap.get("source_tables") or []))
             clean_tables = [t for t in source_tables if not is_placeholder_table(t)]
-            if ap.get("pattern_group"):
+            # The query's tables are the collected query's fact (#2608): a saved design
+            # could write any list in its own copy, and any ``pattern_group``. So the
+            # collected tables decide first whether the query names a real table (none:
+            # a no-table group, whatever group the design gives it), then name the group
+            # when the design gives none. Only a pattern whose ids match no collected
+            # query with ``tables_accessed`` (a collection that never wrote the field)
+            # reads the design's own list.
+            collected = [
+                source_queries[q]
+                for q in map(str, _access_pattern_query_ids(ap))
+                if isinstance((source_queries.get(q) or {}).get("tables_accessed"), list)
+            ]
+            if collected:
+                source_tables = sorted(
+                    {str(t) for sq in collected for t in sq.get("tables_accessed") or []}
+                )
+                clean_tables = [t for t in source_tables if not is_placeholder_table(t)]
+            if ap.get("pattern_group") and (clean_tables or not collected):
                 group_name = ap["pattern_group"]
-            elif source_tables and not clean_tables:
+            elif (source_tables or collected) and not clean_tables:
                 # #157 review, C2: every name in source_tables is a
                 # placeholder ("unknown", the collector's own catch-all for a
                 # query it could not resolve a table for) -- Aurora's own
