@@ -605,8 +605,12 @@ class PostgreSQLRemoteCollector:
                 stddev_exec_time AS stddev_time_ms,
                 rows,
                 shared_blks_hit, shared_blks_read,
-                blk_read_time AS io_read_time_ms,
-                blk_write_time AS io_write_time_ms,
+                -- #2647: PostgreSQL 17 renamed both to shared_blk_read_time and
+                -- shared_blk_write_time; read through to_jsonb, as stats_since is.
+                coalesce(to_jsonb(s) ->> 'blk_read_time',
+                         to_jsonb(s) ->> 'shared_blk_read_time')::float8 AS io_read_time_ms,
+                coalesce(to_jsonb(s) ->> 'blk_write_time',
+                         to_jsonb(s) ->> 'shared_blk_write_time')::float8 AS io_write_time_ms,
                 temp_blks_read, temp_blks_written,
                 -- #1893: PostgreSQL 17's per-entry start (NULL before 17, no such column).
                 round(extract(epoch FROM now() - (to_jsonb(s) ->> 'stats_since')::timestamptz)

@@ -14,9 +14,11 @@
 --   User needs SELECT on pg_catalog and information_schema
 --
 -- Usage:
---   psql -U <user> -h <host> -d <database> -t -A -f collect-postgresql.sql > collection.json
+--   psql -X -q -U <user> -h <host> -d <database> -t -A -f collect-postgresql.sql > collection.json
 --
--- The -t (tuples only) and -A (unaligned) flags ensure clean JSON output.
+-- The -t (tuples only) and -A (unaligned) flags print the result as one line of JSON.
+-- -q keeps psql's command tags (the DO below) out of the file, and -X skips your
+-- ~/.psqlrc, which could add its own output (#2647).
 --
 -- Optional settings (#384), as psql variables:
 --   -v query_limit=20000    keep only the 20,000 costliest statements by total time
@@ -581,8 +583,13 @@ queries_data AS (
       0 AS sum_warnings,
       shared_blks_hit,
       shared_blks_read,
-      round(blk_read_time::numeric, 3) AS blk_read_time_ms,
-      round(blk_write_time::numeric, 3) AS blk_write_time_ms,
+      -- #2647: PostgreSQL 17 renamed blk_read_time and blk_write_time to
+      -- shared_blk_read_time and shared_blk_write_time. Read through to_jsonb, as
+      -- stats_since is, so every version gives a value under the same field names.
+      round(coalesce(to_jsonb(s) ->> 'blk_read_time',
+                     to_jsonb(s) ->> 'shared_blk_read_time')::numeric, 3) AS blk_read_time_ms,
+      round(coalesce(to_jsonb(s) ->> 'blk_write_time',
+                     to_jsonb(s) ->> 'shared_blk_write_time')::numeric, 3) AS blk_write_time_ms,
       temp_blks_read,
       temp_blks_written,
       -- #1893: PostgreSQL 17's per-entry start (stats_since); NULL before 17, where the
