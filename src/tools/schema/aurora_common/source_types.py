@@ -69,7 +69,8 @@ Oracle and SQL Server -> Aurora PostgreSQL | Aurora MySQL (#2219)
     -> BYTEA | VARBINARY(n); SQL Server binary(n) -> BYTEA, flagged (it does not pad) |
     BINARY(n) (VARBINARY(n), flagged, above 255; LONGBLOB, flagged, above 8000; #2231);
     a mapped type whose parameters cannot be read is flagged; Oracle BFILE -> BYTEA | LONGBLOB, always flagged: it
-    points to a file outside the database. More than 6 fractional-second digits is a
+    points to a file outside the database. A SQL
+    Server alias type a DDL upload names (dbo.Phone) -> TEXT | LONGTEXT, flagged (#2594). More than 6 fractional-second digits is a
     residual on both targets (the extra digits are lost).
 """
 
@@ -572,6 +573,14 @@ _SQLSERVER_NO_LENGTH = (
     "current script again to have each one read as (max), which clears this flag."
 )
 
+# A SQL Server alias type a DDL upload names with its schema (``dbo.Phone``, #2594).
+_ALIAS_TYPE = re.compile(r"[a-z_][a-z0-9_]*\.[a-z_][a-z0-9_]*")
+_ALIAS_REASON = (
+    "SQL Server alias type: its base type is set by a CREATE TYPE the collection does not "
+    "carry, so the draft cannot tell what the column holds. Confirm the column's type from "
+    "the alias type's definition."
+)
+
 
 def _native_digits(
     explicit: tuple[int, ...], default: int, *candidates: int | None
@@ -582,6 +591,21 @@ def _native_digits(
         if value is not None and 0 <= value <= 9:
             return value, True
     return default, False
+
+
+def _lost_digits_reason(source: str, digits: int, collected: bool, target: str) -> str:
+    """Why a type keeping more than 6 fractional-second digits is flagged."""
+    held = (
+        f"{source} keeps {digits} fractional-second digits"
+        if collected
+        else f"{source}'s fractional-second digits were not collected; the source "
+        f"default, if the column left them unset, is {digits}"
+    )
+    return (
+        f"{held}, and {display_engine(target)} keeps at most {_FRACTIONAL_MAX}: any extra "
+        "digits are lost on load, and values that differ only there collide in a key or "
+        "join. Confirm 6 digits are enough."
+    )
 
 
 def _hetero_type(
@@ -619,6 +643,8 @@ def _hetero_base_type(
     datetime_precision: int | None,
 ) -> TypeResolution | str | None:
     text = " ".join(data_type.strip().lower().split())
+    if source_family == "sqlserver" and _ALIAS_TYPE.fullmatch(text):
+        return _residual("TEXT" if target == "aurora_postgresql" else "LONGTEXT", _ALIAS_REASON)
     unbounded = bool(_MAX_LENGTH.search(text))
     split = _split(_MAX_LENGTH.sub("", text) if unbounded else text)
     table = _ORACLE_NATIVE if source_family == "oracle" else _SQLSERVER_NATIVE
@@ -685,17 +711,7 @@ def _hetero_base_type(
     source = f"{_NATIVE_LABEL[source_family]} {name}"
     reasons = []
     if digits > _FRACTIONAL_MAX:
-        held = (
-            f"{source} keeps {digits} fractional-second digits"
-            if collected
-            else f"{source}'s fractional-second digits were not collected; the source "
-            f"default, if the column left them unset, is {digits}"
-        )
-        reasons.append(
-            f"{held}, and {display_engine(target)} keeps at most {_FRACTIONAL_MAX}: any extra "
-            "digits are lost on load, and values that differ only there collide in a key or "
-            "join. Confirm 6 digits are enough."
-        )
+        reasons.append(_lost_digits_reason(source, digits, collected, target))
     if kind == "time":
         aurora_type = f"TIME({kept})"
     elif kind in ("offset", "instant") and pg:

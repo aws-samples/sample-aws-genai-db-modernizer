@@ -10,9 +10,12 @@ matching the CollectorOutput contract.
 Dialect support is additive — the parser accepts both backtick-quoted
 (MySQL/MariaDB) and bracket-quoted (T-SQL/SQL Server) identifiers, and
 recognizes both ``AUTO_INCREMENT`` and ``IDENTITY(seed, increment)`` for
-auto-increment columns. The ``dialect`` parameter decides one thing: an
-``oracle`` source reads Oracle's multi-word type names (``LONG RAW``,
-``TIMESTAMP (6) WITH TIME ZONE``, #2231). Everything else is dialect-tolerant.
+auto-increment columns. The ``dialect`` parameter decides how a column type is
+read: an ``oracle`` source reads Oracle's multi-word type names (``LONG RAW``,
+``TIMESTAMP (6) WITH TIME ZONE``, #2231), a ``postgresql`` source PostgreSQL's
+(``character varying(255)``, ``timestamp(3) with time zone``, ``double precision``,
+``integer[]``) and a ``sqlserver`` source a schema-qualified alias type (``[dbo].[Phone]``,
+#2594). Everything else is dialect-tolerant.
 """
 
 import logging
@@ -329,20 +332,58 @@ _TIME_ZONE = r"WITH(?:\s+LOCAL)?\s+TIME\s+ZONE\b"
 _ORACLE_COLUMN_TYPE = (
     rf"LONG\s+RAW\b|\w+(?:\s*{_TYPE_PARAMS}(?:\s*{_TIME_ZONE})?|(?:\s+{_TIME_ZONE})?)"
 )
+# PostgreSQL's multi-word types (#2594): character varying, bit varying, double
+# precision, time[stamp] [(p)] with[out] time zone, interval with its fields (interval
+# day to second(3)), and any type's [] array suffixes (integer[], varchar(20)[]).
+_PG_INTERVAL_FIELDS = (
+    r"(?:\s+(?:year\s+to\s+month|day\s+to\s+(?:hour|minute|second)|hour\s+to\s+(?:minute"
+    r"|second)|minute\s+to\s+second|year|month|day|hour|minute|second)\b)?"
+)
+_PG_COLUMN_TYPE = (
+    rf"(?:interval\b{_PG_INTERVAL_FIELDS}|character\s+varying\b|bit\s+varying\b"
+    rf"|double\s+precision\b|\w+)(?:\s*{_TYPE_PARAMS})?"
+    r"(?:\s+with(?:out)?\s+time\s+zone\b)?(?:\s*\[\s*\d*\s*\])*"
+)
+# T-SQL: a schema-qualified alias type ([dbo].[Phone], dbo.Phone) is one type (#2594);
+# its base type is in a CREATE TYPE the column does not name.
+_TSQL_NAME = r"(?:\[\w+\]|\w+)"
+_SQLSERVER_COLUMN_TYPE = rf"{_TSQL_NAME}\s*\.\s*{_TSQL_NAME}|{_COLUMN_TYPE}"
 _COLUMN_NAME = rf"({_IDENT})\s+"
 _COLUMN_HEAD = {
     "oracle": re.compile(rf"{_COLUMN_NAME}({_ORACLE_COLUMN_TYPE})", re.IGNORECASE),
+    "postgresql": re.compile(rf"{_COLUMN_NAME}({_PG_COLUMN_TYPE})", re.IGNORECASE),
+    "sqlserver": re.compile(rf"{_COLUMN_NAME}({_SQLSERVER_COLUMN_TYPE})", re.IGNORECASE),
 }
 _DEFAULT_COLUMN_HEAD = re.compile(rf"{_COLUMN_NAME}({_COLUMN_TYPE})", re.IGNORECASE)
+_TYPE_PARAMS_RE = re.compile(rf"\s*{_TYPE_PARAMS}")
 
 
 def _written_type(raw: str) -> str:
     """The type as written, in one spelling: single spaces, no brackets around a T-SQL
-    type name, no space before the parentheses (``[datetime2] (7)`` -> ``datetime2(7)``)."""
+    type name, no space before the parentheses (``[datetime2] (7)`` -> ``datetime2(7)``)
+    or inside an array suffix (``varchar(20) [ ]`` -> ``varchar(20)[]``); a T-SQL alias
+    type as ``schema.name``."""
     text = " ".join(raw.split())
+    text = re.sub(r"^\[?(\w+)\]?\s*\.\s*\[?(\w+)\]?$", r"\1.\2", text)
     text = re.sub(r"^\[(\w+)\]", r"\1", text)
     text = re.sub(r"\s+\(", "(", text)
+    text = re.sub(r"\s*\[\s*(\d*)\s*\]", r"[\1]", text)
     return re.sub(r"\)(?=WITH\b)", ") ", text, flags=re.IGNORECASE)
+
+
+def _base_type(column_type: str, dialect: str) -> str:
+    """``data_type``: the type's name in lower case. PostgreSQL's is every word of it, its
+    parameters removed (``character varying``, ``timestamp with time zone``), or ``array``
+    for an array, as ``information_schema`` reports it (#2594); a T-SQL alias type's is its
+    qualified name; another dialect's is its first word, as before."""
+    if dialect == "postgresql":
+        if column_type.endswith("]"):
+            return "array"  # information_schema's data_type for every array
+        return " ".join(_TYPE_PARAMS_RE.sub(" ", column_type).split()).lower()
+    if dialect == "sqlserver" and re.fullmatch(r"\w+\.\w+", column_type):
+        return column_type.lower()
+    first = re.match(r"(\w+)", column_type)
+    return first.group(1).lower() if first else column_type.lower()
 
 
 def _parse_column(part: str, ordinal: int, dialect: str = "mysql") -> dict | None:
@@ -371,9 +412,7 @@ def _parse_column(part: str, ordinal: int, dialect: str = "mysql") -> dict | Non
     ):
         return None
 
-    # Extract base type
-    base_type_match = re.match(r"(\w+)", col_type_full)
-    base_type = base_type_match.group(1).lower() if base_type_match else col_type_full.lower()
+    base_type = _base_type(col_type_full, dialect)
 
     # Extract max_length. Recognize digit values and the T-SQL MAX keyword
     # (varchar(MAX) → unbounded → None).
