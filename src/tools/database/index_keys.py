@@ -29,7 +29,7 @@ paths and the offline path put the same thing on the contract.
 from __future__ import annotations
 
 import re
-from collections.abc import Mapping
+from collections.abc import Iterable, Mapping
 from typing import Any
 
 from src.tools.database.index_prefix import prefix_length
@@ -135,3 +135,29 @@ def add_index_key(
     if text:
         known = index.get("index_expressions")
         index["index_expressions"] = f"{known}, {text}" if known else text
+
+
+def index_key_position(row: Mapping[str, Any]) -> tuple[bool, int]:
+    """Sort key for an index row: its position in the index, rows without one last.
+
+    ``seq_in_index`` is MySQL's (from 1), PostgreSQL's (``array_position`` on ``indkey``,
+    from 0) and Oracle's. SQL Server's ``key_ordinal`` is 0 for an included column, which
+    follows the key columns.
+    """
+    included = False
+    position = row.get("seq_in_index")
+    if position is None:
+        position = row.get("key_ordinal")
+        included = True
+    try:
+        number = int(position)  # type: ignore[arg-type]
+    except (TypeError, ValueError):
+        return (True, 0)
+    return (included and number <= 0, number)
+
+
+def in_key_order(rows: Iterable[Mapping[str, Any]]) -> list[Any]:
+    """``rows`` sorted on their key positions (``index_key_position``), stable, so each
+    index's keys are in key order whatever order the rows came back in (#1927, #2627).
+    The offline parser and every live reader sort with it."""
+    return sorted(rows, key=index_key_position)

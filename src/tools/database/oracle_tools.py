@@ -31,7 +31,7 @@ from src.shared.rate_window import (
 from src.tools.aws.ssm_executor import SSMExecutor
 from src.tools.database import live_sql
 from src.tools.database.foreign_key_schema import referenced_schema
-from src.tools.database.index_keys import add_index_key
+from src.tools.database.index_keys import add_index_key, in_key_order
 from src.tools.database.live_sql import LiveQueryReader
 from src.tools.database.routine_links import routine_id
 from src.tools.sql.query_type import statement_query_type
@@ -226,14 +226,15 @@ class OracleRemoteCollector:
         """)  # nosec B608 — owner/table from sys catalog
 
         indexes: dict[str, dict] = {}
-        for r in raw:
+        # #2289, #2627: sorted on key_ordinal (COLUMN_POSITION) here too, so the order is
+        # the key's.
+        for r in in_key_order(raw):
             name = str(r.get("index_name") or "").lower()
             if not name:
                 continue
             if name not in indexes:
                 indexes[name] = {
                     "index_name": name,
-                    # #2289: the query orders the rows by key position, so the order is known.
                     "key_order_known": True,
                     "columns": [],
                     "is_unique": str(r.get("uniqueness") or "").upper() == "UNIQUE",

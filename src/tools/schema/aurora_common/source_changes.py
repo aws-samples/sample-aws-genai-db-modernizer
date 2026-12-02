@@ -35,8 +35,8 @@ the target when nothing is decided on top of it.
 A table with no source table is ``added``. One that cannot be compared is stored with its
 reason: two collected tables could be its source and the design names no schema
 (``ambiguous_source``), the definition has no name (``no_name``), or, in a heterogeneous
-design, the deterministic draft of its source table cannot be built (``no_draft``), so no
-type can be told translated from changed.
+design, the deterministic draft of its source table cannot be built or writes no CREATE
+TABLE for it (``no_draft``, #2627), so no type can be told translated from changed.
 
 "Recreated by step 1" (``step1``) is the check step 1 runs (``dms_step._expression_indexes``)
 over the types step 1 declares; step 1 runs it only for a table it moves, which synthesis
@@ -135,26 +135,27 @@ def _draft(
     for source in tables:
         name = design_table_name(source, qualified)
         ddl = by_name.get(name.lower())
+        if ddl is None or not ddl.columns:
+            # #2627: the generator writes no CREATE TABLE for it, so there is no draft to
+            # tell a translated type from a changed one.
+            continue
         draft = _DraftTable()
-        if ddl is not None:
-            draft.types = {c.name.lower(): c.aurora_type for c in ddl.columns}
-            for statement in ddl.index_sql:
-                shape = index_shape(engine, statement)
-                if shape is not None:
-                    draft.indexes[shape["name"]] = shape
-            if same_engine:
-                schema = source.schema_name if qualified else None
-                types = design_types.get(name.lower(), {})
-                columns = [
-                    dataclasses.replace(c, aurora_type=types.get(c.name.lower(), c.aurora_type))
-                    for c in ddl.columns
-                ]
-                for idx in expression_indexes(source):
-                    recreated, _ = recreated_expression_index(
-                        source.table_name, idx, columns, schema
-                    )
-                    if recreated is not None:
-                        draft.step1.add(idx.index_name)
+        draft.types = {c.name.lower(): c.aurora_type for c in ddl.columns}
+        for statement in ddl.index_sql:
+            shape = index_shape(engine, statement)
+            if shape is not None:
+                draft.indexes[shape["name"]] = shape
+        if same_engine:
+            schema = source.schema_name if qualified else None
+            types = design_types.get(name.lower(), {})
+            columns = [
+                dataclasses.replace(c, aurora_type=types.get(c.name.lower(), c.aurora_type))
+                for c in ddl.columns
+            ]
+            for idx in expression_indexes(source):
+                recreated, _ = recreated_expression_index(source.table_name, idx, columns, schema)
+                if recreated is not None:
+                    draft.step1.add(idx.index_name)
         out[name.lower()] = draft
     for note in result.index_notes:
         table = out.get(str(note.get("table") or "").lower())

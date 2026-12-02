@@ -30,7 +30,7 @@ from src.tools.aws.ssm_executor import SSMExecutor
 from src.tools.database import live_sql
 from src.tools.database.filter_columns import where_columns
 from src.tools.database.foreign_key_schema import referenced_schema
-from src.tools.database.index_keys import add_index_key, expression_key_fields
+from src.tools.database.index_keys import add_index_key, expression_key_fields, in_key_order
 from src.tools.database.live_sql import LiveQueryReader
 from src.tools.sql.query_type import statement_query_type
 
@@ -371,6 +371,7 @@ class PostgreSQLRemoteCollector:
             SELECT
                 i.relname AS index_name,
                 a.attname AS column_name,
+                array_position(ix.indkey, a.attnum) AS seq_in_index,
                 ix.indisunique AS is_unique,
                 ix.indisprimary AS is_primary,
                 am.amname AS index_type,
@@ -390,12 +391,12 @@ class PostgreSQLRemoteCollector:
             ORDER BY i.relname, array_position(ix.indkey, a.attnum)
         """)  # nosec B608 — table_name from information_schema, not user input
         indexes: dict[str, dict] = {}
-        for r in raw:
+        # #2289, #2627: sorted on seq_in_index here too, so the order is the key's.
+        for r in in_key_order(raw):
             name = r["index_name"]
             if name not in indexes:
                 indexes[name] = {
                     "index_name": name,
-                    # #2289: the query orders the rows by key position, so the order is known.
                     "key_order_known": True,
                     "columns": [],
                     "is_unique": r.get("is_unique") in (True, "t", "true"),

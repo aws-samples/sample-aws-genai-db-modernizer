@@ -28,7 +28,7 @@ from src.tools.aws.ssm_executor import SSMExecutor
 from src.tools.database import live_sql
 from src.tools.database.filter_columns import where_columns
 from src.tools.database.foreign_key_schema import referenced_schema
-from src.tools.database.index_keys import add_index_key
+from src.tools.database.index_keys import add_index_key, in_key_order
 from src.tools.database.live_sql import LiveQueryReader
 from src.tools.sql.query_type import statement_query_type
 
@@ -511,12 +511,12 @@ class MySQLRemoteCollector:
             ORDER BY index_name, seq_in_index
         """)  # nosec B608 — table_name from information_schema, not user input
         indexes: dict[str, dict] = {}
-        for r in raw:
+        # #2289, #2627: sorted on seq_in_index here too, so the order is the key's.
+        for r in in_key_order(raw):
             name = r["index_name"]
             if name not in indexes:
                 indexes[name] = {
                     "index_name": name,
-                    # #2289: the query orders the rows by key position, so the order is known.
                     "key_order_known": True,
                     "columns": [],
                     "is_unique": not r["non_unique"],

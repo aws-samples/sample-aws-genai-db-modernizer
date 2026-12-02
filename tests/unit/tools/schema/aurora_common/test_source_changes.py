@@ -17,6 +17,8 @@ import json
 from pathlib import Path
 from typing import Any
 
+import pytest
+
 from src.tools.schema.aurora_common.ddl_generator import (
     MYSQL,
     POSTGRES,
@@ -463,3 +465,41 @@ def test_step1_is_checked_over_the_types_step1_declares() -> None:
 
     assert change("TEXT") == "step1"
     assert change("INTEGER") == "skipped"
+
+
+@pytest.mark.parametrize("left_out", ["missing", "no_columns"])
+def test_a_translate_table_the_draft_writes_no_table_for_is_not_compared(
+    monkeypatch: pytest.MonkeyPatch, left_out: str
+) -> None:
+    """#2627: the generator writes no CREATE TABLE for one source table (it leaves it out,
+    or writes only a comment in its place). That table is not compared, with ``no_draft``,
+    and never reads as a list of type changes; the other table still is."""
+    from src.tools.schema.aurora_common import ddl_generator
+
+    real = ddl_generator.generate_pg_ddl
+
+    def without_orders(*args: Any, **kwargs: Any) -> Any:
+        result = real(*args, **kwargs)
+        if left_out == "missing":
+            result.tables = [t for t in result.tables if t.table_name != "orders"]
+        else:
+            for t in result.tables:
+                if t.table_name == "orders":
+                    t.columns = []
+        return result
+
+    monkeypatch.setattr(ddl_generator, "generate_pg_ddl", without_orders)
+    sources = [
+        {"name": "orders", "pk": ["id"], "cols": [("id", "int"), ("total", "decimal(10,2)")]},
+        {"name": "items", "pk": ["id"], "cols": [("id", "int")]},
+    ]
+    design = _design(
+        POSTGRES,
+        [{"name": "orders", "pk": ["id"],
+          "cols": [("id", "INTEGER", " NOT NULL"), ("total", "NUMERIC(10,2)")]},
+         {"name": "items", "pk": ["id"], "cols": [("id", "INTEGER", " NOT NULL")]}],
+        strategy="translate",
+    )  # fmt: skip
+    orders, items = design_source_changes("aurora_postgresql", design, _collector("mysql", sources))
+    assert orders == {"uncompared": "no_draft"}
+    assert [c["change"] for c in items["columns"]] == ["translated"]
