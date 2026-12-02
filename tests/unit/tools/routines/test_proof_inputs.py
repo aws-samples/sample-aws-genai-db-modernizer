@@ -626,7 +626,10 @@ def test_postgresql_calls_cast_each_argument_to_its_declared_type():
 
 
 @pytest.mark.parametrize(
-    "data_type", ["boolean and pg_sleep(3) is null", "ARRAY", "USER-DEFINED", "interval day"]
+    # "interval day" is a cast PostgreSQL takes and the allowlist reads since #2606; an
+    # interval field it does not have still is no type.
+    "data_type",
+    ["boolean and pg_sleep(3) is null", "ARRAY", "USER-DEFINED", "interval fortnight"],
 )
 def test_a_routine_with_a_type_no_call_can_cast_to_gets_no_call_and_says_why(data_type):
     """Never an uncast call: it could reach another overload. The routine is skipped

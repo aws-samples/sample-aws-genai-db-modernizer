@@ -69,7 +69,9 @@ Oracle and SQL Server -> Aurora PostgreSQL | Aurora MySQL (#2219)
     -> BYTEA | VARBINARY(n); SQL Server binary(n) -> BYTEA, flagged (it does not pad) |
     BINARY(n) (VARBINARY(n), flagged, above 255; LONGBLOB, flagged, above 8000; #2231);
     a mapped type whose parameters cannot be read is flagged; Oracle BFILE -> BYTEA | LONGBLOB, always flagged: it
-    points to a file outside the database. A SQL
+    points to a file outside the database. Oracle INTERVAL DAY TO SECOND(s) -> INTERVAL DAY
+    TO SECOND(min(s,6)) | BIGINT (microseconds), INTERVAL YEAR TO MONTH -> INTERVAL YEAR TO
+    MONTH | INT (months), flagged on Aurora MySQL, which has no interval type (#2606). A SQL
     Server alias type a DDL upload names (dbo.Phone) -> TEXT | LONGTEXT, flagged (#2594). More than 6 fractional-second digits is a
     residual on both targets (the extra digits are lost).
 """
@@ -608,6 +610,55 @@ def _lost_digits_reason(source: str, digits: int, collected: bool, target: str) 
     )
 
 
+# Oracle INTERVAL DAY [(p)] TO SECOND [(s)] and INTERVAL YEAR [(p)] TO MONTH (#2606), as
+# a DDL upload writes them or the live reader's LOWER(DATA_TYPE) does
+# (``interval day(2) to second(6)``). The leading precision bounds the days or years,
+# which both targets hold anyway.
+_ORACLE_INTERVAL = re.compile(
+    r"interval (?:day(?: ?\(\d+\))? to second(?: ?\((?P<s>\d+)\))?|(?P<ym>year)(?: ?\(\d+\))? "
+    r"to month)"
+)
+_NO_MYSQL_INTERVAL = (
+    "Aurora MySQL has no interval type, so the draft holds Oracle {source} as {aurora_type}: "
+    "{held}. Convert the values on load and in the code that reads and writes them, or "
+    "keep the interval as text in a VARCHAR column."
+)
+
+
+def _oracle_interval(
+    match: re.Match[str], target: str, numeric_scale: int | None
+) -> TypeResolution | str:
+    """An Oracle interval's type (#2606): an interval of the same fields on Aurora
+    PostgreSQL, its fractional seconds kept up to 6; a flagged integer on Aurora MySQL."""
+    pg = target == "aurora_postgresql"
+    if match.group("ym"):
+        if pg:
+            return "INTERVAL YEAR TO MONTH"
+        return _residual(
+            "INT",
+            _NO_MYSQL_INTERVAL.format(
+                source="INTERVAL YEAR TO MONTH",
+                aurora_type="INT",
+                held="the interval as a whole number of months",
+            ),
+        )
+    written = (int(match.group("s")),) if match.group("s") else ()
+    digits, collected = _native_digits(written, _FRACTIONAL_MAX, numeric_scale)
+    source = "Oracle INTERVAL DAY TO SECOND"
+    lost = (
+        [_lost_digits_reason(source, digits, collected, target)] if digits > _FRACTIONAL_MAX else []
+    )
+    if pg:
+        aurora_type = f"INTERVAL DAY TO SECOND({min(digits, _FRACTIONAL_MAX)})"
+        return _residual(aurora_type, lost[0]) if lost else aurora_type
+    reason = _NO_MYSQL_INTERVAL.format(
+        source="INTERVAL DAY TO SECOND",
+        aurora_type="BIGINT",
+        held="the interval as a whole number of microseconds",
+    )
+    return _residual("BIGINT", " ".join([reason, *lost]))
+
+
 def _hetero_type(
     data_type: str,
     *,
@@ -643,6 +694,9 @@ def _hetero_base_type(
     datetime_precision: int | None,
 ) -> TypeResolution | str | None:
     text = " ".join(data_type.strip().lower().split())
+    interval = _ORACLE_INTERVAL.fullmatch(text) if source_family == "oracle" else None
+    if interval is not None:
+        return _oracle_interval(interval, target, numeric_scale)
     if source_family == "sqlserver" and _ALIAS_TYPE.fullmatch(text):
         return _residual("TEXT" if target == "aurora_postgresql" else "LONGTEXT", _ALIAS_REASON)
     unbounded = bool(_MAX_LENGTH.search(text))
