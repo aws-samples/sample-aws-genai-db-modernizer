@@ -164,5 +164,5 @@ FUZZY_SEARCH_ENGINES: frozenset[str] = capability_engines("fuzzy_search")
 # OpenSearch in the first assignment is not routed back onto it by the
 # reality check's own consolidation pass.
 PATTERN_ONLY_ENGINES: frozenset[str] = frozenset(
-    e.id for e in catalog.engines() if e.pattern_only and e.status in catalog.ACTIVE
+    e.id for e in catalog.engines() if e.pattern_only and e.status in catalog.ROUTABLE
 )

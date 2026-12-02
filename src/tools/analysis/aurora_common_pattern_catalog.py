@@ -20,7 +20,7 @@ under the names the analysis tools import. Edit the TOML file, not this module.
 """
 
 from src.shared.catalog import score_weights
-from src.shared.catalog.engines import CatalogError, engine_ids, engine_threshold
+from src.shared.catalog.engines import ROUTABLE, CatalogError, engine_ids, engine_threshold
 from src.shared.catalog.patterns import catalog_entries, pattern
 from src.tools.analysis.pattern_catalog_base import (
     CatalogAntiPattern,
@@ -137,7 +137,7 @@ STANDARD_CRUD_MIN_CPS: float = 0.5
 def _aurora_threshold(name: str) -> float:
     values = {
         float(engine_threshold(e, name))
-        for e in sorted(engine_ids(status="active", role="relational"))
+        for e in sorted(engine_ids(status=ROUTABLE, role="relational"))
     }
     if len(values) != 1:
         raise CatalogError(f"the Aurora engine files disagree on thresholds.{name}: {values}")

@@ -38,7 +38,7 @@ from src.graph.catalog import (  # noqa: E402
     ParamKind,
     entries,
 )
-from src.shared.catalog import engine_ids  # noqa: E402
+from src.shared.catalog import ROUTABLE, engine_ids  # noqa: E402
 
 COOKBOOK = REPO_ROOT / "docs" / "guides" / "context-graph-query-cookbook.md"
 SCRIPT = "scripts/render_graph_catalog.py"
@@ -81,8 +81,9 @@ def _graph_view(entry: CatalogEntry) -> str:
 def _param_line(p: Param) -> str:
     line = f"- `{p.name}` ({p.kind.value}): {p.description} Example `{p.example}`."
     if p.kind is ParamKind.ENGINE:
-        # The rule catalog's active engines, so the list follows src/catalog/engines/.
-        others = sorted(engine_ids(status="active") - {p.example})
+        # The engines the rule catalog says routing can target, so the list follows
+        # src/catalog/engines/.
+        others = sorted(engine_ids(status=ROUTABLE) - {p.example})
         line += f" Change `{p.example}` to " + ", ".join(f"`{e}`" for e in others) + "."
     return line + f" Choices: `{p.choices_cypher}`"
 

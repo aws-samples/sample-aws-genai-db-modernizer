@@ -91,8 +91,13 @@ def retired_in_use_statement(row: Mapping[str, Any]) -> str:
 
 
 def _declarable_engines() -> frozenset[str]:
-    """Engine ids a collection may declare: the catalog's, minus placeholder and legacy ids."""
-    return catalog.engine_ids() - catalog.engine_ids(status=["future", "legacy"])
+    """Engine ids a collection may declare: the catalog's active ones.
+
+    Stated by exclusion of the statuses that are not a database the application runs
+    today: a placeholder or legacy id, and a preview engine, which is a target a customer
+    opts into rather than something already in production (#1582).
+    """
+    return catalog.engine_ids() - catalog.engine_ids(status=["preview", "future", "legacy"])
 
 
 def merge_engines_in_use(*lists: Any) -> list[str]:

@@ -37,7 +37,7 @@ if str(REPO_ROOT) not in sys.path:
 
 from src.report.escaping import md_cell, md_text  # noqa: E402
 from src.shared.catalog import (  # noqa: E402
-    ACTIVE,
+    ROUTABLE,
     SCORE_DIMENSIONS,
     CatalogError,
     EngineEntry,
@@ -97,7 +97,7 @@ def _object(name: str, doc: str, rows: list[tuple[str, str]]) -> str:
 
 def render_js(entries: tuple[EngineEntry, ...]) -> str:
     """The generated module's full text for ``entries`` (in catalog display order)."""
-    cache_ids = sorted(engine_ids(status=ACTIVE, role="cache"))
+    cache_ids = sorted(engine_ids(status=ROUTABLE, role="cache"))
     parts = [
         BANNER,
         _object(
@@ -118,8 +118,10 @@ def render_js(entries: tuple[EngineEntry, ...]) -> str:
         f"export const CACHE_ENGINE_IDS = [{', '.join(_js_string(i) for i in cache_ids)}];\n",
         _object(
             "ENGINE_STATUS",
-            "Catalog status per engine id (status): active is a routing target, future a"
-            " named placeholder (ADR-031 Decision 9), legacy an id only older reports carry.",
+            "Catalog status per engine id (status): active is a routing target, preview one"
+            " a customer opts into by naming it in the engine scope (ADR-031 Decision 9"
+            " Amendment 23), future a named placeholder, legacy an id only older reports"
+            " carry.",
             [(e.id, e.status) for e in entries],
         ),
     ]
@@ -150,9 +152,9 @@ def _cell(support: EngineSupport | None) -> str:
 
 
 def _engine_columns(entries: tuple[EngineEntry, ...]) -> list[EngineEntry]:
-    """The engines a pattern file has an entry for: every engine routing can target, then
-    the future-enhancement placeholders."""
-    decided = engine_ids(status=(*ACTIVE, "future"))
+    """The engines a pattern file has an entry for: every engine routing can target
+    (active and preview), then the future-enhancement placeholders."""
+    decided = engine_ids(status=(*ROUTABLE, "future"))
     return [e for e in entries if e.id in decided]
 
 

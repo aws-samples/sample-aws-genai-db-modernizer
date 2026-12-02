@@ -25,7 +25,7 @@ from pathlib import Path
 
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
-from src.shared.catalog.engines import ACTIVE, CatalogError, engine_ids
+from src.shared.catalog.engines import ROUTABLE, CatalogError, engine_ids
 from src.shared.catalog.patterns import PARITY_ANCHOR_NOTE, EngineSupport, pattern, patterns
 
 __all__ = [
@@ -232,7 +232,7 @@ def class_parity_anchors(class_id: str, facts: frozenset[str] = frozenset()) -> 
     borrowed source, ``(<pattern>, <score>)``."""
     access_class = next(c for c in access_classes() if c.id == class_id)
     notes: dict[str, str] = {}
-    for engine in sorted(engine_ids(status=ACTIVE)):
+    for engine in sorted(engine_ids(status=ROUTABLE)):
         ratings = _ratings(access_class, engine, facts)
         if not ratings:
             continue
@@ -262,5 +262,5 @@ def unrated_native_entries() -> list[str]:
 def class_engine_scores(facts: frozenset[str] = frozenset()) -> dict[str, dict[str, int]]:
     """``class id -> active engine -> pattern score`` for every class, for a query
     showing ``facts`` (none by default)."""
-    engines = sorted(engine_ids(status=ACTIVE))
+    engines = sorted(engine_ids(status=ROUTABLE))
     return {c.id: {e: class_score(c, e, facts) for e in engines} for c in access_classes()}

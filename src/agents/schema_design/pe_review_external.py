@@ -249,7 +249,7 @@ def _source_table_count(store: ArtifactStore, db: str, job_id: str, engine: str)
     from src.shared import catalog
 
     # The Bedrock reviewers that are told the source's count (Aurora, ElastiCache).
-    if engine not in catalog.engine_ids(status=catalog.ACTIVE, role=("relational", "cache")):
+    if engine not in catalog.engine_ids(status=catalog.ROUTABLE, role=("relational", "cache")):
         return None
     request = _read(store, f"{db}/{job_id}/llm_requests/schema_design_{engine}.json")
     if not isinstance(request, dict):
@@ -283,7 +283,7 @@ def _aurora_delta_view(
     from src.shared import catalog
 
     # The relational engines are the Aurora ones, designed as a delta (#273).
-    if engine not in catalog.engine_ids(status=catalog.ACTIVE, role="relational"):
+    if engine not in catalog.engine_ids(status=catalog.ROUTABLE, role="relational"):
         return {}
     from src.contracts.aurora_design_delta import AuroraDesignDeltaContract
     from src.tools.schema.aurora_common.bedrock_delta import pe_review_evidence
