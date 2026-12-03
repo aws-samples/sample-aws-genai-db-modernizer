@@ -75,14 +75,15 @@ def _documented_commands() -> list[tuple[str, str]]:
     return found
 
 
-def test_every_documented_psql_command_for_the_script_has_x_and_q():
+def test_every_documented_psql_command_for_the_script_has_x_q_and_on_error_stop():
+    """#2649: ``-v ON_ERROR_STOP=1`` makes a failed collection exit non-zero."""
     commands = _documented_commands()
     places = {place for place, _ in commands}
     assert "scripts/collect-postgresql.sql" in places
     assert "docs/use-claude-code.md" in places
     missing = [(place, cmd) for place, cmd in commands
-               if not re.match(r"psql -X -q\b", cmd)]  # fmt: skip
-    assert not missing, f"psql commands without -X -q: {missing}"
+               if not re.match(r"psql -X -q -v ON_ERROR_STOP=1\b", cmd)]  # fmt: skip
+    assert not missing, f"psql commands without -X -q -v ON_ERROR_STOP=1: {missing}"
     full = [cmd for _, cmd in commands if "collect-postgresql.sql" in cmd]
     assert full and all(re.search(r" -t -A -f \S*collect-postgresql\.sql", c) for c in full)
 
@@ -120,11 +121,12 @@ def server():
     srv.cleanup()
 
 
+@pytest.mark.passes_on_main  # #2649: the version check and ON_ERROR_STOP keep a 13+ run whole
 @pytest.mark.parametrize("database", ["before17", "from17"])
 def test_the_documented_command_writes_one_json_document_on_either_column_name(server, database):
-    # The documented flags, -X -q ... -t -A -f, with the wait off.
+    # The documented flags, -X -q -v ON_ERROR_STOP=1 ... -t -A -f, with the wait off.
     done = subprocess.run(  # nosec B603 - the bundled psql, fixed arguments, no shell
-        [str(server.bin_dir / "psql"), "-X", "-q", server.get_uri(database),
+        [str(server.bin_dir / "psql"), "-X", "-q", "-v", "ON_ERROR_STOP=1", server.get_uri(database),
          "-v", "rate_sample_seconds=0", "-t", "-A", "-f", str(SCRIPT)],
         capture_output=True,
         check=False,

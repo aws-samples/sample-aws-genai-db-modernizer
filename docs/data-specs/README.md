@@ -14,7 +14,7 @@ This directory describes what the collection scripts gather from a source databa
 |---|---|---|---|
 | MySQL 8.0+ | `scripts/collect-mysql.sql` | `mysql_collector.py` | Shipped |
 | MariaDB 10.5+ | `scripts/collect-mysql.sql` | `mariadb_collector.py` | Shipped |
-| PostgreSQL 12+ | `scripts/collect-postgresql.sql` | `postgres_collector.py` | Shipped |
+| PostgreSQL 13+ | `scripts/collect-postgresql.sql` | `postgres_collector.py` | Shipped |
 | SQL Server 2016+ | `scripts/collect-sqlserver.sql` | `sqlserver_collector.py` | Shipped |
 | Oracle 12.2+ | `scripts/collect-oracle.sql` | `oracle_collector.py` | Shipped |
 | Db2 | none | none | An enum value only; no script or collector |

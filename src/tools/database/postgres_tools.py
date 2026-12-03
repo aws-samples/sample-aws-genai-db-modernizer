@@ -235,6 +235,19 @@ ORDER BY 2, 1
 """
 
 
+# #2649: the collection minimum. PostgreSQL 12's pg_stat_statements has total_time, not
+# total_exec_time, so the live collector and scripts/collect-postgresql.sql refuse it with this
+# message (the script's RAISE EXCEPTION carries the same text, % for the version).
+MINIMUM_VERSION_NUM = 130000
+MINIMUM_VERSION_MESSAGE = (
+    "Database Modernizer needs PostgreSQL 13 or later. This server runs PostgreSQL {version}."
+)
+
+
+class UnsupportedPostgreSQLVersion(RuntimeError):
+    """The server is older than the collection minimum (``MINIMUM_VERSION_NUM``)."""
+
+
 class PostgreSQLRemoteCollector:
     """Collects PostgreSQL metadata via SSM Run Command."""
 
@@ -281,8 +294,22 @@ class PostgreSQLRemoteCollector:
     # -------------------------------------------------------------------
 
     def get_version(self) -> str:
-        rows = self._query("SELECT version() AS version")
-        return str(rows[0]["version"]) if rows else "unknown"
+        """The server's ``version()``; refuses a server before PostgreSQL 13 (#2649) with the
+        message ``scripts/collect-postgresql.sql`` stops with."""
+        rows = self._query(
+            "SELECT version() AS version,"
+            " current_setting('server_version_num') AS version_num,"
+            " current_setting('server_version') AS server_version"
+        )
+        if not rows:
+            return "unknown"
+        row = rows[0]
+        num = str(row.get("version_num") or "")
+        if num.isdigit() and int(num) < MINIMUM_VERSION_NUM:
+            raise UnsupportedPostgreSQLVersion(
+                MINIMUM_VERSION_MESSAGE.format(version=row.get("server_version") or num)
+            )
+        return str(row["version"])
 
     def get_settings(self) -> dict[str, str]:
         """The server settings that change how SQL text is read (#1482):
