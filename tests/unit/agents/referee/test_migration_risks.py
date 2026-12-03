@@ -618,8 +618,8 @@ def test_a_cache_layer_unsupported_pattern_is_medium() -> None:
         "lists each one with its workaround under Target schemas by engine."
     )
     assert risk["details"] == [
-        "unsupported pattern: A range read over a sorted set the design does not keep. "
-        "Workaround: Serve the range from the owner"
+        "unsupported pattern: “A range read over a sorted set the design does not keep”. "
+        "Workaround: “Serve the range from the owner”"
     ]
     assert risk["mitigation"].startswith("Serve this pattern from its owner engine")
 

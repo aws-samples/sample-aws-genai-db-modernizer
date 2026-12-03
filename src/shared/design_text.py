@@ -13,6 +13,7 @@ print them a second time.
 from __future__ import annotations
 
 import re
+import unicodedata
 from collections.abc import Mapping
 from typing import Any
 
@@ -33,8 +34,88 @@ def design_text_item(text: str) -> str:
     return _MARKER_RE.sub("", " ".join(str(text or "").split())).rstrip(" .;")
 
 
+# A design text quoted into a risk is cut to this many characters (#2609).
+DESIGN_QUOTE_CHARS = 200
+# Quote marks a design text could use to close the quotes it is framed in.
+_QUOTE_MARKS = str.maketrans({c: "'" for c in '"“”＂„‟«»'})
+# A review marker anywhere in a design text: "[PE note]", "[PE review]", "PE note:".
+_REVIEW_MARKER_RE = re.compile(
+    r"\[\s*(?:PE|review)\b[^\]]{0,25}\]\s*(?:note:\s*)?|\b(?:PE|review)\s+note:\s*",
+    re.IGNORECASE,
+)
+# A sentence end inside a quote: the quote stays one sentence for every splitter.
+_INNER_SENTENCE_END = re.compile(r"[.!?]+(?=\s)")
+
+
+def design_quote_text(
+    text: str, cap: int | None = DESIGN_QUOTE_CHARS, *, one_sentence: bool = True
+) -> str:
+    """A design text as a deliverable quotes it (#2609): format and control characters
+    (Unicode categories ``Cf`` and ``Cc``: zero-width and bidi controls among them)
+    gone, one line, review markers and backticks removed, every double quote mark made
+    single so it cannot close the quotes it is framed in, no final full stop, each
+    sentence end inside it made a semicolon so it reads as one sentence (unless
+    ``one_sentence`` is False), and cut to ``cap`` characters with an ellipsis
+    (``None``: not cut)."""
+    chars = (
+        " " if unicodedata.category(c) == "Cc" else c
+        for c in str(text or "")
+        if unicodedata.category(c) != "Cf"
+    )
+    one = design_text_item(_REVIEW_MARKER_RE.sub("", "".join(chars)).replace("`", ""))
+    one = one.translate(_QUOTE_MARKS)
+    if one_sentence:
+        one = _INNER_SENTENCE_END.sub(";", one)
+    one = one.rstrip(" .;")
+    if cap is None or len(one) <= cap:
+        return one
+    return one[: cap - 1].rstrip() + "…"
+
+
+def design_quote_sentence(name: str, text: str) -> str:
+    """``The <name> schema design says “<quote>”.``, or "" when nothing is left to quote
+    (``design_quote_text``). Read back with ``split_design_quote``."""
+    quote = design_quote_text(text)
+    return f"The {name} schema design says “{quote}”." if quote else ""
+
+
+_DESIGN_QUOTE_RE = re.compile(
+    r"(?P<lead>(?<![^\s:])The [^“”]{1,60}? schema design says )“(?P<quote>[^“”]*)”\.(?=\s|$)"
+)
+
+
+def split_design_quote(text: str) -> tuple[str, str, str, str] | None:
+    """``(before, lead, quote, after)`` for a text holding a ``design_quote_sentence``
+    (an unsupported pattern's risk puts its label before it), or ``None``. The quote
+    holds no quote mark of its own, so the frame is found by its structure: a renderer
+    that splits sentences keeps the quote whole."""
+    m = _DESIGN_QUOTE_RE.search(text)
+    if m is None:
+        return None
+    return text[: m.start()], m.group("lead"), m.group("quote"), text[m.end() :].strip()
+
+
 def unsupported_pattern_detail(up: Mapping[str, Any]) -> str:
-    """One unsupported pattern in full: its label, reason and workaround."""
+    """One unsupported pattern in full: its label, its reason and workaround quoted as
+    the design's words (#2609), cleaned as ``design_quote_text`` cleans a quote but in
+    full and with their sentences: a risk's ``details`` hold the design texts in full
+    (#950), and the executive report states only their count."""
+    label = unsupported_pattern_label(dict(up))
+
+    def full(value: Any) -> str:
+        return design_quote_text(str(value or ""), cap=None, one_sentence=False)
+
+    reason = full(up.get("reason"))
+    fix = full(up.get("workaround") or up.get("recommendation"))
+    if fix and fix == reason:
+        fix = ""
+    head = f"{label}: “{reason}”" if reason else f"{label}: not served by the cache design"
+    return head + (f". Workaround: “{fix}”" if fix else "")
+
+
+def legacy_unsupported_pattern_detail(up: Mapping[str, Any]) -> str:
+    """The detail ``unsupported_pattern_detail`` wrote before #2609, unquoted: a report
+    saved then still lists its details once."""
     label = unsupported_pattern_label(dict(up))
     reason = design_text_item(str(up.get("reason") or "")) or "not served by the cache design"
     fix = design_text_item(str(up.get("workaround") or up.get("recommendation") or ""))
