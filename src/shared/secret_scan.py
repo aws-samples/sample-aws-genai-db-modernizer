@@ -1074,8 +1074,13 @@ _LITERAL_BACKSLASH_DIALECTS = frozenset({"sqlserver", "oracle"})
 def _nested_value(line: str, m: re.Match[str], index: _LineIndex) -> tuple[int, int] | None:
     """The span of a value quoted by SQL's doubled quote inside a string open around the
     key (``EXEC('... PASSWORD=''...''')``, #2262): from after the doubled quote to the
-    next doubled one, to a single quote that closes the string around it, or to the end
-    of the line. ``None`` when the opening quote is not doubled or no string is open."""
+    next doubled one followed by what may follow a closed string, to a single quote
+    that closes the string around it, or to the end of the line. A doubled quote
+    followed by a character that may not follow a closed string (``_CLOSE_CONTEXT_RE``:
+    a letter, a digit, ``-``, ``_``, ``#``, ``$``, ``@``, ``(``), or by a ``.`` and a
+    word character (``''<a>''.<b>''``), is part of the value, as a single quote is in
+    ``_quoted_end`` (#2630). ``None`` when the
+    opening quote is not doubled or no string is open."""
     opener = m.group("qv")
     quote, start = opener[-1], m.end("qv") + 1
     if len(opener) != 1 or line[m.end("qv") : start] != quote:
@@ -1090,10 +1095,17 @@ def _nested_value(line: str, m: re.Match[str], index: _LineIndex) -> tuple[int, 
         # Four quotes are a quote in the nested string; two (or three, the string
         # around it closing too) close it; one closes the string around it.
         at += (run_end - at) // 4 * 4
-        if run_end - at >= 2 or (run_end - at == 1 and _CLOSE_CONTEXT_RE.match(line, run_end)):
+        closes = _CLOSE_CONTEXT_RE.match(line, run_end) is not None
+        if run_end - at >= 2 and closes and not _DOTTED_WORD_RE.match(line, run_end):
+            return start, at
+        if run_end - at == 1 and closes:
             return start, at
         pos = run_end
     return start, len(line)
+
+
+# A ``.`` and a letter or a digit: after a doubled quote, the value goes on (#2630).
+_DOTTED_WORD_RE = re.compile(r"\.\w")
 
 
 def _pairs(line: str, narrow_key_names: bool = False, dialect: str = "") -> list[_Pair]:
