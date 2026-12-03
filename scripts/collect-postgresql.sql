@@ -9,16 +9,18 @@
 -- EC2 automation instance, no AWS API calls required.
 --
 -- Requirements:
---   PostgreSQL 12+  (uses json_agg / json_build_object)
+--   PostgreSQL 13+  (pg_stat_statements' total_exec_time; an older server stops at once
+--                    with a message naming the minimum, #2649)
 --   pg_stat_statements extension must be installed and loaded
 --   User needs SELECT on pg_catalog and information_schema
 --
 -- Usage:
---   psql -X -q -U <user> -h <host> -d <database> -t -A -f collect-postgresql.sql > collection.json
+--   psql -X -q -v ON_ERROR_STOP=1 -U <user> -h <host> -d <database> -t -A -f collect-postgresql.sql > collection.json
 --
 -- The -t (tuples only) and -A (unaligned) flags print the result as one line of JSON.
 -- -q keeps psql's command tags (the DO below) out of the file, and -X skips your
--- ~/.psqlrc, which could add its own output (#2647).
+-- ~/.psqlrc, which could add its own output (#2647). -v ON_ERROR_STOP=1 makes psql
+-- stop at the first error and exit non-zero, with the error on screen (#2649).
 --
 -- Optional settings (#384), as psql variables:
 --   -v query_limit=20000    keep only the 20,000 costliest statements by total time
@@ -31,7 +33,7 @@
 --                           (#1918); on a server without XML support it is not measured. It reads each such table once per LOB column; text and
 --                           bytea lengths come from the stored header, without detoasting.
 -- Both are recorded in the collection's metadata.query_capture. The defaults use
--- \if and :{?var}, which need psql 10 or later (the client; the server is 12+). A
+-- \if and :{?var}, which need psql 10 or later (the client; the server is 13+). A
 -- value that is not a number stops the script at its CAST.
 --
 -- Call rates over the load period (#1908), as a psql variable:
@@ -64,6 +66,22 @@
 -- come from pg_stat_user_functions, which PostgreSQL fills only when track_functions is
 -- pl or all; the script never changes the setting and records which it was.
 -- ==========================================================================
+
+-- #2649: PostgreSQL 13 or later. A server before 13 stops here, before any other query,
+-- with one message naming the minimum (read-only: the DO block only reads a setting).
+DO $minimum$
+BEGIN
+  IF current_setting('server_version_num')::int < 130000 THEN
+    RAISE EXCEPTION 'Database Modernizer needs PostgreSQL 13 or later. This server runs PostgreSQL %.', current_setting('server_version');
+  END IF;
+END
+$minimum$;
+-- Without ON_ERROR_STOP, psql goes on after the error: quit here, so nothing else runs.
+SELECT current_setting('server_version_num')::int >= 130000 AS server_version_ok \gset
+\if :server_version_ok
+\else
+  \quit
+\endif
 
 \set db_name :DBNAME
 
