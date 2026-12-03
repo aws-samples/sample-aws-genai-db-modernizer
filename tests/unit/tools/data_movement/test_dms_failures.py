@@ -272,7 +272,8 @@ def test_a_log_with_no_known_failure_carries_no_hint(message):
 
 def test_the_log_read_is_bounded_in_calls():
     endless = FakeLogs(next_forever=True)  # empty pages with a next token, forever
-    assert df.log_hint(endless, "dms-tasks-ri", *_window()) is None
+    # #2613: the read stopped at its budget, and the hint says so.
+    assert df.log_hint(endless, "dms-tasks-ri", *_window()) is df.LOG_BUDGET_HINT
     assert len(endless.calls) == df.LOG_CALLS
     assert all(c["limit"] == df.LOG_PAGE for c in endless.calls)
 
@@ -386,25 +387,66 @@ def test_the_event_cap_is_exact(newer, found_it):
     assert len(logs.calls) <= df.LOG_CALLS
 
 
-@pytest.mark.passes_on_main  # main also stopped at the budget and matched its newest events
 def test_a_burst_too_dense_to_narrow_stops_at_the_call_budget(monkeypatch):
     """Thousands of lines in the last second: the reads stop at LOG_CALLS, and the pages already
-    read are still matched, newest first, up to LOG_EVENTS lines."""
+    read are still matched, newest first, up to LOG_EVENTS lines. #2613: the hint says the read
+    stopped at its budget."""
     burst = [(STOP_MS - 500 - i // 10, f"line {i:04d}") for i in range(5000)]  # 10 a millisecond
     recorder = _recording(monkeypatch)
     logs = FakeLogs(burst)
-    assert df.log_hint(logs, "dms-tasks-ri", *_window()) is None
+    assert df.log_hint(logs, "dms-tasks-ri", *_window()) is df.LOG_BUDGET_HINT
     assert len(logs.calls) == df.LOG_CALLS
     assert len(recorder.seen) == df.LOG_EVENTS == len(set(recorder.seen))
     ages = [int(m.split()[1]) // 10 for m in recorder.seen]  # same-millisecond lines tie
     assert ages == sorted(ages)
 
 
-@pytest.mark.passes_on_main  # main also stopped at the call budget with no hint
-def test_a_burst_too_dense_to_narrow_with_no_known_line_carries_no_hint():
+def test_a_burst_too_dense_to_narrow_with_no_known_line_says_the_read_stopped():
+    """#2613: no known line in what was read, and the budget ran out: the hint is the budget
+    note, never None."""
     logs = FakeLogs([_at(0.5 + i * 0.0001, "a line DMS logged") for i in range(5000)])
-    assert df.log_hint(logs, "dms-tasks-ri", *_window()) is None
+    found = df.log_hint(logs, "dms-tasks-ri", *_window())
+    assert found is df.LOG_BUDGET_HINT
+    assert found.id == "task_log_read_stopped" and found not in df.FAILURE_HINTS
     assert len(logs.calls) == df.LOG_CALLS
+
+
+def test_a_failure_line_behind_a_dense_burst_is_found_or_the_hint_says_the_read_stopped():
+    """#2613's repro: 5,000 noise lines in the last second before the stop, then a known failure
+    1 ms before it. The hint is never missing: the failure's own hint, or the budget note."""
+    noise = [_at(1.0 - i * 0.0002, "a line DMS logged") for i in range(5000)]
+    logs = FakeLogs([*noise, _at(0.001, BINLOG_OFF)])
+    found = df.log_hint(logs, "dms-tasks-ri", *_window())
+    assert found is not None
+    assert found.id == "mysql_binary_logging" or found is df.LOG_BUDGET_HINT
+    assert len(logs.calls) <= df.LOG_CALLS
+
+
+def test_the_budget_note_names_the_limit_and_the_log_group_and_no_log_text():
+    hint = df.LOG_BUDGET_HINT.hint
+    assert f"{df.LOG_CALLS} reads" in hint and df.LOG_GROUP_PREFIX in hint
+    assert "CloudWatch Logs" in hint and "cutover" not in hint.lower()
+
+
+def test_a_match_older_than_a_part_left_unread_carries_the_budget_note(monkeypatch):
+    """The budget runs out on a dense burst near the stop, and a known failure is matched in
+    the pages already read, older than the part left unread: its hint, then the note."""
+    monkeypatch.setattr(df, "LOG_CALLS", 3)
+    burst = [(STOP_MS - 500 - i // 10, "a line DMS logged") for i in range(5000)]
+    logs = FakeLogs([(STOP_MS - 2000, BINLOG_OFF), *burst])
+    found = df.log_hint(logs, "dms-tasks-ri", *_window())
+    assert found is not None and found.id == "mysql_binary_logging"
+    binlog = next(h for h in df.FAILURE_HINTS if h.id == "mysql_binary_logging")
+    assert found.hint == f"{binlog.hint} {df.LOG_BUDGET_NOTE}"
+    assert len(logs.calls) == 3
+
+
+def test_a_match_read_within_the_budget_carries_no_note():
+    """Everything newer than the match was read: the catalog hint alone, unchanged."""
+    logs = FakeLogs([*_noise(1000), _at(0.005, BINLOG_OFF)])
+    found = df.log_hint(logs, "dms-tasks-ri", *_window())
+    assert found is not None and found in df.FAILURE_HINTS
+    assert df.LOG_BUDGET_NOTE not in found.hint
 
 
 @pytest.mark.passes_on_main  # main paged this window in full; this guards the narrower reads
