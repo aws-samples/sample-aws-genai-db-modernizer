@@ -653,6 +653,10 @@ for _fn in ("_pl_language", "_pl_string_end", "_redacted_or_none"):
     NOT_OTHER_SQL_HEURISTICS[f"{_REDACT}:{_fn}"] = (
         "a step of redact_definition (a PL/Python or PL/v8 body's strings, #2540), registered"
     )
+NOT_OTHER_SQL_HEURISTICS[f"{_REDACT}:_reads_more"] = (
+    "a step of redact_literals and redact_definition: whether the union runs (a dynamic SQL "
+    "word and a backslash, #2636), which only ever masks more, registered"
+)
 for _fn in ("_Redactor.redact", "_Redactor._redact", "_Redactor._string", "_Redactor._comment"):
     NOT_OTHER_SQL_HEURISTICS[f"{_REDACT}:{_fn}"] = (
         "a step of redact_literals and redact_definition, registered"

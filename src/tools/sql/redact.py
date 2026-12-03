@@ -51,7 +51,10 @@ What is kept, because it is structure the routing parser reads and holds no valu
   dollar-quoted statement) and the dynamic SQL string of ``EXEC``,
   ``EXECUTE [IMMEDIATE]`` or ``sp_executesql`` are redacted as SQL in their own right,
   and keep their quotes (the write gate reads them as code); inside a PostgreSQL body,
-  a string that is itself a statement is code too, and any other becomes ``'?'``. A
+  a string that is itself a statement is code too, and any other becomes ``'?'``. Such
+  a string, escaped again, that would read back as another string (one ending in a
+  backslash) becomes ``'?'`` in its own quotes, so redacting it again changes nothing
+  (#2636). A
   PL/Python or PL/v8 ``$`` body (the routine language the collection records, or a
   ``LANGUAGE`` the text names) also quotes strings with ``"``, backticks and triple
   quotes, so each of those is masked too, whole where it runs into SQL's own spans
@@ -608,7 +611,7 @@ def _redacted_or_none(
         pl or _PL_LANGUAGE_CLAUSE_RE.search(text) is not None
     )
     try:
-        if not _reads_more(engine, pl):
+        if not _reads_more(engine, pl, text):
             return _baseline._redacted_uncached(text, engine, mode, settings)
         return _union(text, engine, mode, settings, pl)
     except RecursionError:
@@ -619,10 +622,23 @@ def _redacted_or_none(
         return None
 
 
-def _reads_more(engine: str, pl: bool) -> bool:
+def _reads_more(engine: str, pl: bool, text: str) -> bool:
     """Whether a newer reading than main's applies to a text of ``engine``: Db2's own
-    reading of a backslash (#2537), or a PL/Python or PL/v8 body's strings (#2540)."""
-    return engine == "db2" or pl
+    reading of a backslash (#2537), a PL/Python or PL/v8 body's strings (#2540), or a
+    string redacted as SQL and escaped again (dynamic SQL, a statement in a body) that
+    can read back another way, which takes a backslash (#2636)."""
+    if engine == "db2" or pl:
+        return True
+    return "\\" in text and (
+        _DYNAMIC_SQL_WORD_RE.search(text) is not None
+        or (span_dialect(engine) == "postgresql" and _DOLLAR_OPENER_RE.search(text) is not None)
+    )
+
+
+# What every word that opens a dynamic SQL string (``_DYNAMIC_SQL_RE``) holds, anywhere
+# in a text: read loosely, so one a number is glued to (``1EXECUTE``, which reads as a
+# word of its own once the number is redacted) counts.
+_DYNAMIC_SQL_WORD_RE = re.compile(r"exec", re.IGNORECASE)
 
 
 # The most rounds :func:`_union` masks more in before it masks the whole text.
@@ -856,6 +872,7 @@ class _Redactor:
         if self.context_reading:
             self.other = DB2_LITERALS_AND_COMMENTS
         self.forced = forced
+        self.readings = readings
         self.pl = readings and pl
         # Whether the last redaction masked a run the readings disagree on, or a cut
         # text's tail: then ``_traced`` confirms it with another pass.
@@ -1135,6 +1152,27 @@ class _Redactor:
 
         return statement_query_type(_unescape(text, "'"), self.engine) != "OTHER"
 
+    def _reread(self, piece: _T, at: int, opener: str) -> _T:
+        """``piece``, a string written again from SQL redacted inside it (its prefix, then
+        its opener at ``at``), or one value in its own quotes where any reading of the
+        text reads it back as another string: the next redaction would change it (#2636).
+        Main's reading keeps ``piece`` (:mod:`src.tools.sql.redact_baseline`)."""
+        if not self.readings:
+            return piece
+        written = piece.s[at:]
+        for grammar in (self.grammar, self.other):
+            if grammar is not None and list(spans(written, grammar))[:1] != [
+                (0, len(written), opener)
+            ]:
+                self.disagreed = True
+                closer_len, inner = _inner(written, opener)
+                return (
+                    piece[: len(piece) - closer_len - len(inner)]
+                    + "?"
+                    + piece[len(piece) - closer_len :]
+                )
+        return piece
+
     def _string(
         self,
         text: str,
@@ -1184,7 +1222,12 @@ class _Redactor:
         if _DYNAMIC_SQL_RE.search(before) or (body and self._is_statement(inner)):
             code, code_pos = _unescaped(inner, inner_pos, opener)
             redacted = self._redact(code, code_pos, numbering, body=body)
-            return head + _escaped(redacted, opener) + tail, False
+            return (
+                self._reread(
+                    head + _escaped(redacted, opener) + tail, start - replaced_from, opener
+                ),
+                False,
+            )
         if not any(ch.isalnum() for ch in inner):
             return whole, False
         if _ALIAS_RE.search(before):

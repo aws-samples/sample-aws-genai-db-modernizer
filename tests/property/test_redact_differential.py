@@ -12,8 +12,8 @@ dynamic SQL (``EXECUTE``, ``EXECUTE IMMEDIATE``, ``PREPARE``) and strings ending
 backslash, and PL/Python and PL/v8 bodies with their language named in the text or
 recorded for the routine, whole or cut. No secret word the baseline does not show is
 shown, whole or in part (any 3-character piece), in query or definition mode, and
-redacting the result again changes nothing wherever it does for the baseline. The
-values are synthetic.
+redacting the result again changes nothing (#2636; for PL bodies, wherever it does for
+the baseline). The values are synthetic.
 """
 
 from __future__ import annotations
@@ -111,6 +111,10 @@ def _baseline_or_nothing(baseline: Callable[..., str], text: str, *args: object)
 @example("db2", SpanSettings(), "EXECUTE '\\'\\''\x01")
 @example("db2", SpanSettings(), "EXECUTE IMMEDIATE '\\'' 'C\\''EXEC IMMEDIATE '\x01'")
 @example("db2", SpanSettings(), "select a from t where n <> 'C:\\' and m = '\x01' and k = 1")
+# #2636: a dynamic SQL string that reads back as another string once escaped again.
+@example("", SpanSettings(), "EXECUTE 'C:\\'' AND b = '\x01'")
+@example("", SpanSettings(), "$$LIKE 1EXECUTE 'C:\\'\x01")
+@example("postgresql", SpanSettings(), "EXEC E')x\n\\/* AS C\\'\")N'EXEC ,'\x01")
 # #2643: main's redaction runs out of stack on hundreds of nested comments it reads as code.
 @example("mysql", SpanSettings(), "/*!" * 500 + "'\\\x01")
 @example("postgresql", SpanSettings(), "-- " * 600 + "'\x01")
@@ -128,9 +132,8 @@ def test_redaction_never_shows_what_mains_redaction_masks(
             if word not in before:
                 assert not _shown_part(word, out, words), (public.__name__, text, out, word)
         # Main's redaction is not idempotent on some dynamic SQL strings that end in a
-        # backslash (#2636); where it is, so is the union.
-        if _baseline_or_nothing(baseline, before, engine, reading) == before:
-            assert public(out, engine, reading) == out, (public.__name__, engine, text, out)
+        # backslash; the union is, there too (#2636).
+        assert public(out, engine, reading) == out, (public.__name__, engine, text, out)
 
 
 _PL_SOUP = [*_SOUP, "`", '"""', "'''", '\\"', "#", "//", "+", "plpy.execute(", "${"]
