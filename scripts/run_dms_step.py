@@ -136,7 +136,7 @@ Every subcommand prints one JSON line, its result (exit 1 only on ``"status": "e
   way, ``src/tools/data_movement/dms_failures.py``; None for any other). For a failed task whose
   own message names no known failure, ``status`` also matches its CloudWatch task log's recent
   error events (#2364, ``hint_source`` ``task_log``): read-only, bounded, and no log text on the
-  line. ``status``'s line
+  line; a read that stopped at its call budget says so in the hint (#2613). ``status``'s line
   carries ``recovery``: ``resume`` or ``retry`` only when that command would run, by the same
   rule they use (``recovery_plan``, with the table states), else None; for a stopped or failed
   task neither may reload, it carries ``recovery_refused``, ``tables_to_empty`` and
@@ -886,8 +886,9 @@ def _log_hint(clients: MoveClients, reader: TaskLogReader | None, task: dict[str
     """``hint`` (and ``hint_source`` ``task_log``) from the task's CloudWatch log, for a task that
     failed now with no hint from DMS's own message (#2364); nothing otherwise. The replication
     instance's identifier names the log group (``DescribeReplicationInstances``, the gate's own
-    read). A profile that may not read either, or a log with no known error, leaves the hint
-    None, as before; no log text is ever kept or printed."""
+    read). A profile that may not read either, or a log read to its event cap with no known
+    error, leaves the hint None, as before; a read that stopped at its call budget says so
+    (#2613, ``dms_failures.LOG_BUDGET_NOTE``). No log text is ever kept or printed."""
     from botocore.exceptions import BotoCoreError, ClientError
 
     from src.tools.data_movement import dms_failures as df

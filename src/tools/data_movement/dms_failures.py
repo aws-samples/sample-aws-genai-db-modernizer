@@ -15,7 +15,8 @@ the error it hit (a permission denial on the control schema, a missing source gr
 the task's CloudWatch Logs log group (#2364). So for a failed task no hint matched, Prove also
 matches the catalog against the task log's recent error events (``log_hint``): read-only,
 bounded to ``LOG_WINDOW_MINUTES`` before the task stopped and to ``LOG_EVENTS`` events, and only
-the matched entry's own fixed text ever leaves this module, never a log line.
+the matched entry's own fixed text ever leaves this module, never a log line. A read that stopped
+at its call budget with part of the window unread says so in the hint (#2613).
 
 Only a task that failed now gets a hint: DMS keeps the last failure message after a task is
 resumed, so a running task, or one stopped normally, gets none. A LOB larger than the task's
@@ -26,7 +27,7 @@ full load (the data-movement README), so no failure message can be relied on for
 from __future__ import annotations
 
 import re
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import datetime, timedelta
 from typing import Any
 
@@ -159,6 +160,19 @@ LOG_CALLS = 10  # FilterLogEvents calls at most
 LOG_SLICE_SECONDS = 300  # read the window back from its end, at most this wide a span per read
 # DMS's error lines only, as it tags them: "[TARGET_APPLY    ]E:  ...".
 LOG_ERRORS = '"]E:"'
+# #2613: a read that stopped at LOG_CALLS with part of the window unread says so in the hint, after
+# the matched entry's hint or, when nothing matched, as the hint itself (LOG_BUDGET_HINT): a
+# missing hint then always means the window was read to its event cap with no known error.
+LOG_BUDGET_NOTE = (
+    f"Step 1 stopped reading the task log at its limit of {LOG_CALLS} reads, so part of the log "
+    "before the stop was not read and its error may not be shown here. Read the task's log in "
+    f"CloudWatch Logs (log group {LOG_GROUP_PREFIX}<replication instance identifier>) around "
+    "the time the task stopped."
+)
+LOG_BUDGET_HINT = FailureHint(
+    "task_log_read_stopped", re.compile(r"(?!)"), LOG_BUDGET_NOTE,
+    "step 1 task log read (at most LOG_CALLS FilterLogEvents calls)",
+)  # fmt: skip
 
 
 def task_log_group(instance_identifier: str) -> str:
@@ -206,8 +220,11 @@ def log_hint(logs: Any, log_group: str, start_ms: int, end_ms: int) -> FailureHi
     read on with their next token, never by the same query again. Each span read in full, and
     each page kept, is matched once everything newer has been, newest first, each event once.
     When the calls run out, the pages already read are still matched in that order; the spans
-    not read are skipped."""
+    not read are skipped, and the hint says so (#2613): a match then carries ``LOG_BUDGET_NOTE``
+    after its own hint, and no match gives ``LOG_BUDGET_HINT`` instead of None. A match with
+    everything newer read, and a read that ends at the event cap, carry no note."""
     calls, read = 0, 0
+    stopped = False  # the calls ran out with part of the window unread
     seen: set[tuple[int, str, str]] = set()
     # The newest region is on top; a ("slice" or "span", start, end) is read, a ("read",
     # events) matched.
@@ -240,7 +257,7 @@ def log_hint(logs: Any, log_group: str, start_ms: int, end_ms: int) -> FailureHi
         """The span's events if it was read in full (or the calls ran out on it); None when it
         held more and its unread rest was queued, its pages kept to match after it. A ``whole``
         slice is paged on until its pages hold as many events as the cap still matches."""
-        nonlocal calls
+        nonlocal calls, stopped
         kwargs: dict[str, Any] = {"logGroupName": log_group, "startTime": first,
                                   "endTime": last, "filterPattern": LOG_ERRORS,
                                   "limit": LOG_PAGE}  # fmt: skip
@@ -262,17 +279,20 @@ def log_hint(logs: Any, log_group: str, start_ms: int, end_ms: int) -> FailureHi
             # every event so far at the span's first or last millisecond): the next token reads
             # on, each event once.
             kwargs["nextToken"] = page["nextToken"]
+        stopped = True  # the span's newer rest is unread
         return events
 
     while todo and read < LOG_EVENTS:
         kind, first, last = todo.pop()
         if kind != "read":
             if calls >= LOG_CALLS:
+                stopped = True
                 continue  # out of calls: only the pages already read are matched
             first = read_span(first, last, kind == "slice")
             if first is None:
                 continue  # the span's rest is queued, newer half on top
         found = match(first)
         if found is not None:
-            return found
-    return None
+            # Matched after a span was left unread: that span is newer than this match.
+            return replace(found, hint=f"{found.hint} {LOG_BUDGET_NOTE}") if stopped else found
+    return LOG_BUDGET_HINT if stopped else None
