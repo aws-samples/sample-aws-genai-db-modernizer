@@ -615,6 +615,38 @@ class TestIdempotent:
                 assert redact_comment(tag, engine) == tag
 
 
+class TestDynamicSqlEndingInABackslash:
+    """A dynamic SQL string is unescaped, redacted as SQL and escaped again. Where the
+    escaped text reads back as another string (it ends in a backslash, and the quotes
+    doubled after it pair another way), redacting the result changed it again. Such a
+    string is one value now, ``'?'`` in its own quotes, so redacting stays idempotent
+    (#2636)."""
+
+    @pytest.mark.parametrize(
+        ("engine", "text"),
+        [
+            ("", "EXECUTE 'C:\\''"),
+            ("", ";*/EXECUTE N'''$$\\''C:\\'N'"),
+            ("", "(EXECUTE 'C:\\'\\EXEC $$$$; N'("),
+            ("", "EXEC IMMEDIATE ('C:\\'\n\\'; = '),\";"),
+            ("postgresql", "EXEC E')x\n\\/* AS C\\'\")N'EXEC ,'"),
+        ],
+    )
+    def test_redacting_twice_changes_nothing(self, engine: str, text: str) -> None:
+        for redact in (redact_literals, redact_definition):
+            once = redact(text, engine)
+            assert redact(once, engine) == once, (redact.__name__, once)
+
+    def test_the_issue_text_becomes_one_value(self) -> None:
+        assert redact_literals("EXECUTE 'C:\\''", "") == "EXECUTE '?'"
+
+    @pytest.mark.passes_on_main  # what must not change
+    @pytest.mark.parametrize("engine", ["", "sqlserver", "mysql"])
+    def test_dynamic_sql_that_reads_back_the_same_is_redacted_as_before(self, engine: str) -> None:
+        text = "EXECUTE 'SELECT a FROM t WHERE b = ''Zeta'' AND c = ''C:\\d'''"
+        assert redact_literals(text, engine) == "EXECUTE 'SELECT a FROM t WHERE b = ? AND c = ?'"
+
+
 class TestDeeplyNestedComments:
     """A comment redacted as code holds the next one: a MySQL executable comment, a line
     comment that runs to the end of the text, a block comment cut at the end. Hundreds of
