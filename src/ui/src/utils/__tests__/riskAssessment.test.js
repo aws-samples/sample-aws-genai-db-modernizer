@@ -158,6 +158,16 @@ describe('severity labels and risk titles (#2322)', () => {
     expect(title).not.toMatch(/wor…$/);
   });
 
+  it('closes a design quote it cuts, and keeps a short quote whole (#2609)', () => {
+    const quote = 'The OpenSearch schema design says \u201cNo join support; Use the app\u201d.';
+    expect(riskTitle({ description: `[opensearch] unsupported pattern: ${quote} OpenSearch has no native equivalent.` }))
+      .toBe(`unsupported pattern: ${quote}`);
+    const long = `[opensearch] unsupported pattern: The OpenSearch schema design says \u201c${'word '.repeat(40)}end\u201d. OpenSearch has no native equivalent.`;
+    const title = riskTitle({ description: long });
+    expect(title.endsWith('\u2026\u201d')).toBe(true);
+    expect(title.split('\u201c').length).toBe(title.split('\u201d').length);
+  });
+
   it('keys a risk by its id, else by severity and place', () => {
     expect(riskKey('HIGH', { risk_id: 'R-1' }, 3)).toBe('risk-R-1');
     expect(riskKey('HIGH', {}, 3)).toBe('risk-HIGH-3');

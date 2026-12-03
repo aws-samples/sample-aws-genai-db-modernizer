@@ -159,13 +159,18 @@ class TestDynamoDBUnsupportedPatterns:
 
 
 class TestReasonAndWorkaroundPatterns:
-    def test_description_is_the_reason_and_mitigation_the_workaround(self) -> None:
+    def test_description_quotes_the_reason_and_mitigation_the_workaround(self) -> None:
         out = build_risk_assessment(
             _data({"elasticache": {"unsupported_patterns": _ELASTICACHE_UNSUPPORTED[:1]}})
         )
         risk = out["risks"][0]
         pattern = _ELASTICACHE_UNSUPPORTED[0]
-        assert risk["description"] == f"[elasticache] unsupported pattern: {pattern['reason']}"
+        # #2609: the design's reason is quoted after its label, then the checked facts.
+        assert risk["description"] == (
+            "[elasticache] unsupported pattern: The ElastiCache schema design says "
+            f"“{str(pattern['reason']).rstrip('.')}”. ElastiCache has no native "
+            "equivalent for this query."
+        )
         assert risk["mitigation"] == pattern["workaround"]
 
     def test_workaround_equal_to_reason_leaves_no_mitigation(self) -> None:

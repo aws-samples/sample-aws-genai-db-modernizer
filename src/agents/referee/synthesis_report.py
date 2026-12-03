@@ -70,7 +70,11 @@ from src.contracts.model_flag import validation_error_note
 from src.shared.bedrock_guardrail import GuardrailConfigError, GuardrailIntervened
 from src.shared.capability_labels import CAPABILITY_DISPLAY_NAMES
 from src.shared.cutover_message import CUTOVER_MESSAGE
-from src.shared.design_text import severe_risk_strategy
+from src.shared.design_text import (
+    design_quote_sentence,
+    design_quote_text,
+    severe_risk_strategy,
+)
 from src.shared.engine_capabilities import PATTERN_ONLY_ENGINES
 from src.shared.engine_names import (
     SOURCE_ENGINE_DISPLAY_NAMES,
@@ -1835,7 +1839,7 @@ def build_risk_assessment(
                     "description": f"[{engine}] {unsupported_pattern_label(up)}: "
                     f"{_unsupported_pattern_problem(engine, up, query_text)}",
                     "affected_tables": tables,
-                    "mitigation": unsupported_pattern_mitigation(up),
+                    "mitigation": _unsupported_pattern_fix(up),
                     "query_ids": sorted(pattern_ids),
                 }
             )
@@ -2006,23 +2010,37 @@ def _sql_excerpt(sql: str) -> str:
 def _unsupported_pattern_problem(engine: str, up: dict, query_text: dict[str, str]) -> str:
     """What an unsupported pattern's risk is about, without its fix (#252).
 
-    The ``reason`` when the contract has one (documentdb, elasticache, opensearch). The
-    dynamodb contract carries only ``pattern_type`` and ``recommendation`` -- the fix,
-    which is the risk's mitigation -- so the problem is stated from the queries instead,
-    quoting the first one's SQL.
+    Stated from the checked facts: the engine and the pattern's queries, quoting the
+    first one's collected SQL. The ``reason`` a design gives (documentdb, elasticache,
+    opensearch) is the design's own text, and a saved design could carry anything
+    there (#2609), so it is quoted before them as the design's words
+    (``design_quote_sentence``: one sentence, cleaned and capped), and a deliverable
+    that splits sentences or leaves SQL out finds it by its frame
+    (``split_design_quote``). The dynamodb contract carries only ``pattern_type`` and
+    ``recommendation``, the fix, which is the risk's mitigation.
     """
-    reason = str(up.get("reason") or "").strip()
-    if reason:
-        return reason
     ids = unsupported_pattern_ids(up)
     # Only the collected SQL is quoted (#2280): OpenSearch's own ``source_query`` copy
     # is the design's text, so a saved design could carry anything there.
     sql = next((query_text[q] for q in ids if query_text.get(q, "").strip()), "")
     head = f"{display_name(engine)} has no native equivalent for"
     if len(ids) > 1:
-        return f"{head} these {len(ids)} queries" + (f", e.g. {_sql_excerpt(sql)}" if sql else ".")
-    subject = "this query" if ids else "this pattern"
-    return f"{head} {subject}" + (f": {_sql_excerpt(sql)}" if sql else ".")
+        facts = f"{head} these {len(ids)} queries" + (f", e.g. {_sql_excerpt(sql)}" if sql else ".")
+    else:
+        subject = "this query" if ids else "this pattern"
+        facts = f"{head} {subject}" + (f": {_sql_excerpt(sql)}" if sql else ".")
+    quoted = design_quote_sentence(display_name(engine), str(up.get("reason") or ""))
+    return f"{quoted} {facts}" if quoted else facts
+
+
+def _unsupported_pattern_fix(up: dict) -> str | None:
+    """An unsupported pattern's mitigation, or None when, cleaned as a quote is
+    (``design_quote_text``, uncut), it repeats the reason the description quotes."""
+    fix = unsupported_pattern_mitigation(up)
+    reason = design_quote_text(str(up.get("reason") or ""), cap=None)
+    if fix and reason and design_quote_text(fix, cap=None) == reason:
+        return None
+    return fix
 
 
 def _without_repeated_mitigation(risk: dict) -> dict:

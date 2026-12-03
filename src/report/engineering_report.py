@@ -11,6 +11,7 @@ from typing import Any
 from src.shared.decision_headline import decision_readiness_label
 from src.shared.design_text import (
     design_text_item,
+    legacy_unsupported_pattern_detail,
     split_carried_write_detail,
     split_close_call_description,
     split_severe_risk_strategy,
@@ -1248,12 +1249,14 @@ def _texts_listed_elsewhere(report: dict[str, Any], rule: Any, eng: str) -> set[
             if isinstance(t, dict) and canonical_engine_id(str(t.get("engine") or "")) == engine
         }
     if rule == "cache.unsupported":
+        # A report saved before #2609 wrote its details unquoted.
         return {
-            unsupported_pattern_detail(u)
+            detail(u)
             for e, design in _completed_designs(report).items()
             if canonical_engine_id(e) == engine
             for u in _unsupported_entries(design)
             if isinstance(u, dict)
+            for detail in (unsupported_pattern_detail, legacy_unsupported_pattern_detail)
         }
     return set()
 

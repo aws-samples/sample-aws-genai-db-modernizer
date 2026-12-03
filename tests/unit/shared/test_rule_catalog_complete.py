@@ -448,9 +448,10 @@ NUMERIC_CONSTANTS: dict[str, tuple[frozenset[str], str]] = {
         "the same prose-word threshold as src/shared/secret_scan.py",
     ),
     "src/shared/design_text.py": (
-        frozenset({"ONCE_MIN_WORDS"}),
-        "a prose length, not a routing rule: the words a design sentence needs to be "
-        "stated once across the trade-offs, the report guard's length (#1574)",
+        frozenset({"ONCE_MIN_WORDS", "DESIGN_QUOTE_CHARS"}),
+        "prose lengths, not routing rules: the words a design sentence needs to be "
+        "stated once across the trade-offs, the report guard's length (#1574), and the "
+        "characters of a design's text a risk quotes (#2609)",
     ),
     "src/agents/referee/aurora_choice.py": (
         frozenset({"_TIE_TOLERANCE", "_TOTAL_DIGITS"}),

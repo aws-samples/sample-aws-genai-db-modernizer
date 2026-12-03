@@ -71,6 +71,7 @@ from reportlab.platypus import (
 
 from src.shared import catalog
 from src.shared.decision_headline import decision_readiness_label
+from src.shared.design_text import split_design_quote
 from src.shared.engine_names import display_engine
 from src.shared.ranking import PIN_RULE_PREDATES_NOTE, report_predates_pin_rule
 from src.shared.report_facts import CACHE_LAYER
@@ -621,6 +622,31 @@ def without_table_names(text: Any, names: Iterable[str] | re.Pattern[str] | None
         if len(clause.split()) >= 4 and first_hit(clause) is None:
             kept.append(clause + ".")
     return " ".join(kept).strip()
+
+
+_QUOTE_LEAD = re.compile(r"^The (?P<name>.+?) schema design says $")
+
+
+def risk_text(body: Any, names: Iterable[str] | re.Pattern[str] | None) -> str:
+    """A risk's text as this report prints it (#2609): ``without_table_names`` of it,
+    except a design's quoted words (``split_design_quote``, found by their frame, never
+    by their text), which stay one sentence. This report prints no identifier, no SQL
+    (#1020) and no cut text, so a quote that holds an identifier or SQL, or was cut to
+    its length, is not quoted here: one sentence says the engineering report quotes it."""
+    split = split_design_quote(" ".join(str(body or "").split()))
+    if split is None:
+        return without_table_names(body, names)
+    before, lead, quote, rest = split
+    pattern = names if isinstance(names, re.Pattern) else _names_pattern(names or [])
+    hit = any(rx.search(quote) for rx in (_SQL_SHAPE, _SQL_DDL, _SQL_QUOTED, pattern))
+    if hit or quote.endswith("…"):
+        m = _QUOTE_LEAD.match(lead)
+        name = m.group("name") if m else "schema"
+        kept = f"The {name} schema design gives a reason the engineering report quotes."
+    else:
+        kept = f"{lead}“{quote}”."
+    head = without_table_names(before, names) if before.strip() else ""
+    return " ".join(x for x in (f"{head} {kept}".strip(), without_table_names(rest, names)) if x)
 
 
 # ---------------------------------------------------------------------------
@@ -1514,7 +1540,7 @@ def _risks(report: dict[str, Any], st: dict[str, ParagraphStyle], names: Any) ->
             if x
         )
         content: list[Flowable] = [_para(head, st["card_title"], _severity_color(level_r))]
-        what = without_table_names(body, names)
+        what = risk_text(body, names)
         if what:
             content.append(_para(what, st["body"]))
         m = card_mitigation(r, names, refs)
@@ -1549,7 +1575,7 @@ def card_mitigation(risk: dict[str, Any], names: Any, refs: dict[str, str]) -> s
         return None
     body = _risk_engine_and_body(risk.get("description"))[1]
     shown = without_table_names(mitigation, names)
-    if _repeats(mitigation, body) and shown and _repeats(shown, without_table_names(body, names)):
+    if _repeats(mitigation, body) and shown and _repeats(shown, risk_text(body, names)):
         return None
     rid = str(risk.get("risk_id") or "")
     if rid in refs and not _repeats(mitigation, body):
@@ -1569,7 +1595,7 @@ def _resolved_high_lines(report: dict[str, Any], names: Any) -> list[str]:
         if reason:
             text = without_table_names(f"resolved because {reason}.", names)
         else:
-            text = without_table_names(_risk_engine_and_body(r.get("description"))[1], names)
+            text = risk_text(_risk_engine_and_body(r.get("description"))[1], names)
         line = f"{resolved_risk_label(r)}: {text}"
         if text and line not in out:
             out.append(line)

@@ -50,6 +50,7 @@ from src.agents.referee.table_resolution import SourceScope
 from src.assessment import cut
 from src.report import executive_report
 from src.shared import prose_style, unsupported_pattern
+from src.shared.design_text import design_quote_sentence
 from src.shared.sql_spans import replace_strings_and_comments
 from src.tools.database import (
     live_sql,
@@ -442,6 +443,22 @@ def _report_line(text: str, dialect: str) -> str:
     return executive_report.without_table_names(f"{_GAP_CLAUSE}: {text}", None)
 
 
+_QUOTE_POINTER = (
+    "unsupported pattern: The OpenSearch schema design gives a reason the engineering "
+    "report quotes. OpenSearch has no native equivalent for this query."
+)
+
+
+def _quoted_risk(text: str) -> str:
+    """``risk_text`` over an unsupported-pattern risk that quotes ``text`` as the
+    design's reason (#2609): a quote that holds SQL or an identifier never prints."""
+    quoted = design_quote_sentence("OpenSearch", text)
+    return executive_report.risk_text(
+        f"unsupported pattern: {quoted} OpenSearch has no native equivalent for this query.",
+        None,
+    )
+
+
 def _where_columns(text: str, dialect: str) -> list[str]:
     """``where_columns`` as the MySQL and PostgreSQL collectors call it."""
     columns = live_sql.column_text(text, dialect)
@@ -521,6 +538,22 @@ OTHER_SQL_DETECTORS: tuple[SqlDetector, ...] = (
         "src/tools/database/migration_tool_statements.py:_full_load_shape",
         lambda sql, _dialect: _full_load_shape(sql),
         dialects=("postgresql",),
+    ),
+    SqlDetector(
+        "src/report/executive_report.py:risk_text",
+        lambda sql, _dialect: _quoted_risk(sql),
+        expect={
+            # As for without_table_names: the twin's verb and one-letter name read as
+            # prose (#1738), so it is quoted; the entry is pointed at only because its
+            # comment holds SQL.
+            entry: _QUOTE_POINTER
+            for entry in (
+                "update_statistics_with_comment",
+                "optimize_table_with_line_comment",
+                "vacuum_with_line_comment",
+                "describe_with_comment",
+            )
+        },
     ),
     SqlDetector(
         "src/report/executive_report.py:without_table_names",
@@ -1019,6 +1052,10 @@ NOT_PROSE_DETECTORS: dict[str, str] = {
     f"{_EXEC}:collected_identifiers": "reads a collection's identifiers, not prose",
     f"{_EXEC}:contrast_ratio": "compares two colours",
     f"{_EXEC}:card_mitigation": "without_table_names over a risk's mitigation, registered",
+    f"{_EXEC}:risk_text": (
+        "without_table_names over a risk's text, registered; the design quote it frames "
+        "is registered with the SQL detectors (#2609)"
+    ),
     f"{_EXEC}:build_story": "lays out the PDF from a report",
     f"{_EXEC}:section_headings": "names the report's pages, not prose (#1133)",
     f"{_EXEC}:render_executive_report_pdf": "writes the PDF",

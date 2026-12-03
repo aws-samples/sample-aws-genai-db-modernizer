@@ -63,12 +63,16 @@ const TITLE_MAX = 140;
 export function riskTitle(risk) {
   const whole = String(risk?.description ?? '');
   const text = whole.replace(/^\[[^\]]*\]\s*/, '').replace(/\s+/g, ' ').trim();
+  // A design's quoted words (#2609, `design_quote_text` in src/shared/design_text.py) hold
+  // no sentence end, so the first sentence never stops inside the quote.
   const sentence = /^(.+?[.!?])(?:\s|$)/.exec(text);
   const first = sentence ? sentence[1] : text;
   if (first.length <= TITLE_MAX) return first;
   const cut = first.slice(0, TITLE_MAX);
   const space = cut.lastIndexOf(' ');
-  return `${(space > 40 ? cut.slice(0, space) : cut).replace(/[\s,;:.]+$/, '')}\u2026`;
+  const short = `${(space > 40 ? cut.slice(0, space) : cut).replace(/[\s,;:.]+$/, '')}\u2026`;
+  // A title cut inside the quote closes it.
+  return short.lastIndexOf('\u201c') > short.lastIndexOf('\u201d') ? `${short}\u201d` : short;
 }
 
 /** The key a risk keeps its open or closed state under: its id, else its place in its severity (#2322). */
