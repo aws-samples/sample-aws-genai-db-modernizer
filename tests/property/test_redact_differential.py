@@ -20,6 +20,7 @@ from __future__ import annotations
 
 from collections.abc import Callable
 
+import pytest
 from hypothesis import HealthCheck, example, given, settings
 from hypothesis import strategies as st
 
@@ -136,7 +137,21 @@ def test_redaction_never_shows_what_mains_redaction_masks(
         assert public(out, engine, reading) == out, (public.__name__, engine, text, out)
 
 
-_PL_SOUP = [*_SOUP, "`", '"""', "'''", '\\"', "#", "//", "+", "plpy.execute(", "${"]
+_PL_SOUP = [
+    *_SOUP,
+    "`",
+    '"""',
+    "'''",
+    '\\"',
+    "#",
+    "//",
+    "+",
+    "plpy.execute(",
+    "${",
+    "}",
+    "/",
+    " /`/",
+]
 _PL_BODY = st.tuples(
     st.lists(st.sampled_from(_PL_SOUP), max_size=30).map("".join), st.floats(0, 2)
 ).map(lambda pair: pair[0][: round(len(pair[0]) * pair[1])] if pair[1] < 1 else pair[0])
@@ -147,10 +162,14 @@ _PL_SHAPES = st.sampled_from(
         "DO LANGUAGE {lang} $$ {body} $$",
         "DO $${body}$$ LANGUAGE {lang}",
         "CREATE FUNCTION f() RETURNS text AS $$ {body} $$",
+        "CREATE FUNCTION f() RETURNS text AS '{body}' LANGUAGE {lang}",
+        "CREATE FUNCTION f() RETURNS text LANGUAGE /*c*/ {lang} AS $$ {body} $$",
     ]
 )
 
 
+# A differential guard: main shows what main shows, so it passes there (#2637, #2638).
+@pytest.mark.passes_on_main
 @settings(max_examples=scaled(3000), deadline=None, suppress_health_check=list(HealthCheck))
 @given(st.sampled_from(["plpython3u", "plv8"]), _PL_SHAPES, _PL_BODY, st.booleans())
 # The review of #2635: a PL/v8 body where main's confirming passes mask what the PL
@@ -158,6 +177,29 @@ _PL_SHAPES = st.sampled_from(
 @example("plv8", "DO $${body}$$ LANGUAGE {lang}", "'\\'\"'``\"'\"'\\''\"'\"\x01)", False)
 @example("plv8", "DO LANGUAGE {lang} $${body}", "'\\'\"'``\"'\"'\\''\"'\"\x01", False)
 @example("plpython3u", "DO LANGUAGE {lang} $$ {body} $$", 'return "\x01"', False)
+# #2637: a quote in a comment or a regular expression, and a single-quoted body.
+@example(
+    "plpython3u",
+    "CREATE FUNCTION f() RETURNS text LANGUAGE {lang} AS $function$ {body} $function$",
+    "*/'\nEXECUTE '\x01",
+    False,
+)
+@example(
+    "plpython3u",
+    "CREATE FUNCTION f() RETURNS text LANGUAGE {lang} AS $function$ {body} $function$",
+    "*/'\nEXECUTE '*/\x01",
+    False,
+)
+@example("plpython3u", "DO LANGUAGE {lang} $$ {body} $$", "# don't\nx = '\x01'", False)
+@example("plv8", "DO LANGUAGE {lang} $$ {body} $$", "// it's\nvar s = '\x01';", False)
+@example("plv8", "DO LANGUAGE {lang} $$ {body} $$", "var r = /`/; var s = `\x01`;", False)
+@example("plv8", "DO LANGUAGE {lang} $$ {body} $$", "var s = `${ x /* ` */ } \x01`;", False)
+@example(
+    "plpython3u",
+    "CREATE FUNCTION f() RETURNS text AS '{body}' LANGUAGE {lang}",
+    'return "\x01"',
+    True,
+)
 def test_pl_redaction_never_shows_what_mains_redaction_masks(
     language: str, shape: str, body: str, recorded: bool
 ) -> None:

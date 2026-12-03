@@ -515,19 +515,84 @@ _PL_SOUP = [
     "-- ",
     "/*",
     "*/",
+    "//",
+    "/",
 ]
 _PL_LANGUAGES = st.sampled_from(["plpython3u", "plv8"])
 
 
-def _pl_strings(body: str) -> list[tuple[int, int]]:
-    """Each string Python or JavaScript reads in ``body``: ``"``, ``'`` and backtick
-    strings with a backslash escaping the next character, triple-quoted ones, and a
-    quote left open running to the end."""
+def _skip_comment(body: str, i: int, language: str) -> int | None:
+    """Where a comment of ``language`` opened at ``i`` ends, or ``None`` (none opens)."""
+    if (
+        language == "plpython3u"
+        and body.startswith("#", i)
+        or (language == "plv8" and body.startswith("//", i))
+    ):
+        newline = body.find("\n", i)
+        return len(body) if newline < 0 else newline
+    if language == "plv8" and body.startswith("/*", i):
+        close = body.find("*/", i + 2)
+        return len(body) if close < 0 else close + 2
+    return None
+
+
+# Where JavaScript reads a ``/`` as a regular expression: after an operator, an opening
+# bracket or one of these keywords (the previous token), spaces between.
+_REGEX_AFTER = "(,=:[!&|?{};+-*%<>~^"
+_REGEX_KEYWORDS = (
+    "return typeof case do else in of new delete void throw instanceof yield await"
+).split()
+
+
+def _regex_end(body: str, i: int) -> int | None:
+    """Where a JavaScript regular expression opened at ``i`` ends, or ``None``: only
+    where the previous token lets one start, and only when it closes on its line."""
+    if body[i] != "/" or body.startswith(("//", "/*"), i):
+        return None
+    before = body[:i].rstrip()
+    word = re.search(r"[\w$]*$", before)
+    keyword = word is not None and word.group() in _REGEX_KEYWORDS
+    if before and before[-1] not in _REGEX_AFTER and not keyword:
+        return None
+    k = i + 1
+    in_class = False
+    while k < len(body) and body[k] != "\n":
+        if body[k] == "\\":
+            k += 2
+            continue
+        if in_class:
+            in_class = body[k] != "]"
+        elif body[k] == "[":
+            in_class = True
+        elif body[k] == "/":
+            k += 1
+            while k < len(body) and (body[k].isalnum() or body[k] == "_"):
+                k += 1
+            return k
+        k += 1
+    return None
+
+
+def _pl_strings(body: str, language: str) -> list[tuple[int, int]]:
+    """Each string ``language`` reads in ``body``: ``"``, ``'`` and backtick strings
+    with a backslash escaping the next character, Python's triple-quoted ones and
+    JavaScript's regular expression literals, past each comment, and a quote left open
+    running to the end (#2637)."""
     out = []
     i = 0
     while i < len(body):
+        skipped = _skip_comment(body, i, language)
+        if skipped is not None:
+            i = skipped
+            continue
+        regex = _regex_end(body, i) if language == "plv8" else None
+        if regex is not None:
+            out.append((i, regex))
+            i = regex
+            continue
         ch = body[i]
-        if ch not in "'\"`":
+        # Python has no backtick string.
+        if ch not in ("'\"" if language == "plpython3u" else "'\"`"):
             i += 1
             continue
         closer = body[i : i + 3] if ch in "'\"" and body.startswith(ch * 3, i) else ch
@@ -547,6 +612,11 @@ def _pl_strings(body: str) -> list[tuple[int, int]]:
 # A string after what SQL reads as a comment that runs to the end of the body.
 @example("plpython3u", True, ["x ", "-- ", '"', _SECRET, '"'])
 @example("plv8", False, ["x ", "/*", " ", '"', _SECRET, '"'])
+# A quote in a comment or a regular expression literal (#2637).
+@example("plpython3u", True, ["# don", "'", "t", "\n", "x = ", "'", _SECRET, "'"])
+@example("plv8", True, ["// it", "'", "s", "\n", "x = ", "'", _SECRET, "'"])
+@example("plv8", False, ["x = ", "/", "`", "/", ",", "`", _SECRET, "`"])
+@example("plpython3u", False, ["*/", "'", _SECRET, "\n", "'"])
 def test_pl_bodies_mask_every_string_of_their_language(
     language: str, named: bool, pieces: list[str]
 ) -> None:
@@ -559,7 +629,44 @@ def test_pl_bodies_mask_every_string_of_their_language(
     text = f"{head}{clause}AS $function$ {body} $function$"
     reference = f"{head}LANGUAGE plpgsql AS $function$ {body} $function$"
     offset = len(f"{head}{clause}AS $function$ ")
-    strings = [(offset + s, offset + e) for s, e in _pl_strings(body)]
+    strings = [(offset + s, offset + e) for s, e in _pl_strings(body, language)]
+    _check_pl_masking(text, reference, offset, strings, marks, language, named)
+
+
+_PL_QUOTED_SOUP = [p for p in _PL_SOUP if "'" not in p]
+
+
+@settings(max_examples=scaled(1000), deadline=None, suppress_health_check=list(HealthCheck))
+@given(_PL_LANGUAGES, st.booleans(), st.lists(st.sampled_from(_PL_QUOTED_SOUP), max_size=30))
+@example("plpython3u", True, ["return ", '"', _SECRET, '"'])
+@example("plv8", False, ["return ", "`", _SECRET, "`"])
+@example("plpython3u", False, ["/*", '"', _SECRET, "*/"])
+# A backtick after a Python comment opens no Python string (review of #2663).
+@example("plpython3u", False, ["#", "`", "\n", "`", _SECRET])
+def test_pl_single_quoted_bodies_mask_every_string_of_their_language(
+    language: str, named: bool, pieces: list[str]
+) -> None:
+    """The same for a body written as a single-quoted string, ``AS '...'`` (#2637): its
+    pieces hold no ``'``, so the body reads as written."""
+    head = "CREATE FUNCTION f() RETURNS text "
+    body, marks = _with_secrets("return " + "".join(pieces))
+    clause = f" LANGUAGE {language}" if named else ""
+    text = f"{head}AS '{body}'{clause}"
+    reference = f"{head}AS '{body}'" + (" LANGUAGE plpgsql" if named else "")
+    offset = len(f"{head}AS '")
+    strings = [(offset + s, offset + e) for s, e in _pl_strings(body, language)]
+    _check_pl_masking(text, reference, offset, strings, marks, language, named)
+
+
+def _check_pl_masking(
+    text: str,
+    reference: str,
+    offset: int,
+    strings: list[tuple[int, int]],
+    marks: list[tuple[str, int]],
+    language: str,
+    named: bool,
+) -> None:
     given = None if named else language
 
     def as_definition(sql: str) -> str:

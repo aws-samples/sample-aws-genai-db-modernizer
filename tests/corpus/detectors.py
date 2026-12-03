@@ -616,9 +616,19 @@ for _fn in (
     "_number_edits",
 ):
     NOT_OTHER_SQL_HEURISTICS[f"{_REDACT}:{_fn}"] = "a step of redact_literals, registered"
-for _fn in ("_pl_language", "_pl_string_end", "_redacted_or_none"):
+for _fn in ("_pl_language", "_pl_string_end"):
     NOT_OTHER_SQL_HEURISTICS[f"{_REDACT}:{_fn}"] = (
         "a step of redact_definition (a PL/Python or PL/v8 body's strings, #2540), registered"
+    )
+for _fn in ("_python_spans", "_js_spans", "_js_regex_may_start", "_js_template_end"):
+    NOT_OTHER_SQL_HEURISTICS[f"{_REDACT}:{_fn}"] = (
+        "a step of redact_definition (a PL/Python or PL/v8 body's strings past its comments "
+        "and regular expressions, #2637): Python or JavaScript text, no SQL, registered"
+    )
+for _fn in ("_clause_languages", "_unescaped_code_point"):
+    NOT_OTHER_SQL_HEURISTICS[f"{_REDACT}:{_fn}"] = (
+        "a step of redact_literals and redact_definition: the language a LANGUAGE clause "
+        "names, which only ever turns a body's reading on (#2637), registered"
     )
 NOT_OTHER_SQL_HEURISTICS[f"{_REDACT}:_reads_more"] = (
     "a step of redact_literals and redact_definition: whether the union runs (a dynamic SQL "
