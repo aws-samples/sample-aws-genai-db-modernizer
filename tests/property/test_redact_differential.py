@@ -18,6 +18,8 @@ values are synthetic.
 
 from __future__ import annotations
 
+from collections.abc import Callable
+
 from hypothesis import HealthCheck, example, given, settings
 from hypothesis import strategies as st
 
@@ -93,6 +95,15 @@ def _shown_part(word: str, out: str, words: list[str]) -> str | None:
     return None
 
 
+def _baseline_or_nothing(baseline: Callable[..., str], text: str, *args: object) -> str:
+    """The baseline's redaction of ``text``, or ``""`` where it runs out of stack (#2643):
+    it shows nothing then, so the union may show nothing either."""
+    try:
+        return baseline(text, *args)
+    except RecursionError:
+        return ""
+
+
 @settings(max_examples=scaled(3000), deadline=None, suppress_health_check=list(HealthCheck))
 @given(_ENGINES, _SETTINGS, _TEXT)
 # The review of #2635: dynamic SQL ending in a backslash, where main's confirming passes
@@ -100,6 +111,9 @@ def _shown_part(word: str, out: str, words: list[str]) -> str | None:
 @example("db2", SpanSettings(), "EXECUTE '\\'\\''\x01")
 @example("db2", SpanSettings(), "EXECUTE IMMEDIATE '\\'' 'C\\''EXEC IMMEDIATE '\x01'")
 @example("db2", SpanSettings(), "select a from t where n <> 'C:\\' and m = '\x01' and k = 1")
+# #2643: main's redaction runs out of stack on hundreds of nested comments it reads as code.
+@example("mysql", SpanSettings(), "/*!" * 500 + "'\\\x01")
+@example("postgresql", SpanSettings(), "-- " * 600 + "'\x01")
 def test_redaction_never_shows_what_mains_redaction_masks(
     engine: str, reading: SpanSettings, body: str
 ) -> None:
@@ -109,13 +123,13 @@ def test_redaction_never_shows_what_mains_redaction_masks(
         (redact.redact_definition, redact_baseline.redact_definition),
     ):
         out = public(text, engine, reading)
-        before = baseline(text, engine, reading)
+        before = _baseline_or_nothing(baseline, text, engine, reading)
         for word in words:
             if word not in before:
                 assert not _shown_part(word, out, words), (public.__name__, text, out, word)
         # Main's redaction is not idempotent on some dynamic SQL strings that end in a
         # backslash (#2636); where it is, so is the union.
-        if baseline(before, engine, reading) == before:
+        if _baseline_or_nothing(baseline, before, engine, reading) == before:
             assert public(out, engine, reading) == out, (public.__name__, engine, text, out)
 
 
