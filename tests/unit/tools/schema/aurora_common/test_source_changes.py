@@ -503,3 +503,24 @@ def test_a_translate_table_the_draft_writes_no_table_for_is_not_compared(
     orders, items = design_source_changes("aurora_postgresql", design, _collector("mysql", sources))
     assert orders == {"uncompared": "no_draft"}
     assert [c["change"] for c in items["columns"]] == ["translated"]
+
+
+@pytest.mark.parametrize(
+    "engine,dialect", [("aurora_postgresql", POSTGRES), ("aurora_mysql", MYSQL)]
+)
+def test_a_type_an_earlier_draft_gave_still_reads_translated(engine: str, dialect: Dialect) -> None:
+    """#2614 review: SQL Server uniqueidentifier is drafted UUID or CHAR(36) now, TEXT before.
+    A translate design saved before keeps TEXT, and that column is the earlier draft's
+    translation, not a type change; any other type still is one."""
+    source = {"name": "users", "pk": [], "cols": [("id", "uniqueidentifier"), ("n", "int")]}
+    collector = _collector("sqlserver", [source])
+    today = "UUID" if engine == "aurora_postgresql" else "CHAR(36)"
+    for aurora_type, change in ((today, "translated"), ("TEXT", "translated"),
+                                ("VARCHAR(40)", "type_changed")):  # fmt: skip
+        design = _design(
+            dialect,
+            [{"name": "users", "pk": [], "cols": [("id", aurora_type), ("n", "BIGINT")]}],
+            strategy="translate",
+        )
+        (table,) = design_source_changes(engine, design, collector)
+        assert table["columns"][0]["change"] == change, aurora_type

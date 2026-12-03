@@ -62,6 +62,7 @@ from src.tools.schema.aurora_common.ddl_generator import (
     SKIPPED_INDEX_SUFFIX,
     Dialect,
     create_schema_sql,
+    identity_key,
     quote_table,
     render_create_table,
     render_foreign_key,
@@ -375,12 +376,15 @@ def _create_table(
     name, schema = table["table_name"], table.get("schema_name")
     pos = _expect(text, pos, f"CREATE TABLE {_quoted_table(dialect, name, schema)} (\n")
     fragments: list[str] = []
+    identity: list[str] = []
     for i, column in enumerate(table["columns"]):
         if i:
             pos = _expect(text, pos, ",\n")
         head = f"{dialect.q(column['name'])} {column['aurora_type']}"
         start = _expect(text, pos, f"  {head}")
-        pos = _column_end(dialect, column["aurora_type"], text, start)
+        pos, has_identity, _, _ = _clauses(dialect, column["aurora_type"], text, start)
+        if has_identity:
+            identity.append(column["name"])
         fragments.append(head + text[start:pos])
     primary_key: list[tuple[str, int | None]] = []
     if table["primary_key"]:
@@ -392,9 +396,23 @@ def _create_table(
         if [n for n, _ in primary_key] != table["primary_key"]:
             raise _Refused("has a PRIMARY KEY other than the table definition's")
         pos = _expect(text, keys.end(), ")")
+    # #2614: the KEY the generator adds for an AUTO_INCREMENT column the primary key does
+    # not lead, decided from the checked parts, never read from the script. A design saved
+    # before #2614 has no such line and loads as written (it fails on the server with
+    # ERROR 1075 as it always did); any other line there is refused.
+    auto = identity_key(dialect, identity, list(table["primary_key"] or []))
+    if auto is not None:
+        line = f",\n  KEY ({dialect.q(auto)})"
+        if text.startswith(line, pos):
+            pos += len(line)
+        else:
+            auto = None
     pos = _expect(text, pos, "\n);")
     try:
-        return render_create_table(dialect, name, fragments, primary_key, schema=schema), pos
+        sql = render_create_table(
+            dialect, name, fragments, primary_key, schema=schema, identity_key=auto
+        )
+        return sql, pos
     except SqlFragmentError as exc:
         raise _Refused("has a PRIMARY KEY the DDL generator does not write") from exc
 

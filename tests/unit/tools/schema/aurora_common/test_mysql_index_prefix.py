@@ -401,10 +401,16 @@ def test_a_primary_key_with_a_recorded_prefix_that_fits_has_no_note():
     assert result.index_notes == []
 
 
-def test_a_single_varchar_key_over_the_limit_is_noted():
+def test_a_single_varchar_key_over_the_limit_keys_a_prefix_and_says_so():
+    """#2614: the column keeps VARCHAR(1000); the 4,000-byte key, which fails with ERROR
+    1071, keys its first 768 characters instead."""
     index = {"index_name": "ix", "columns": ["big"], "is_unique": False}
     result = generate_mysql_ddl(
         [_wide_table({"big": "varchar(1000)"}, [index])], source_engine="mysql"
     )
+    assert "`big` VARCHAR(1000)" in result.tables[0].create_sql
+    assert result.tables[0].index_sql == [
+        "CREATE INDEX `ix` ON `" + result.tables[0].table_name + "` (`big`(768));"
+    ]
     (note,) = result.index_notes
-    assert "4000 bytes" in note["reason"] and "1071" in note["reason"]
+    assert "keep the lengths the source states" in note["reason"]

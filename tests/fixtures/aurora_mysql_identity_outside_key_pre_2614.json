@@ -1,0 +1,56 @@
+{
+  "access_patterns": [],
+  "app_layer_notes": [],
+  "contract_version": "1.1",
+  "generated_ddl": "CREATE TABLE `Orders` (\n  `Id` BIGINT AUTO_INCREMENT NOT NULL,\n  `bvin` VARCHAR(36) NOT NULL,\n  `Total` DECIMAL(18,2),\n  PRIMARY KEY (`bvin`)\n);",
+  "job_id": "pre2614",
+  "migration_strategy": "translate",
+  "optimizations": [],
+  "source_database": "shop",
+  "table_definitions": [
+    {
+      "columns": [
+        {
+          "aurora_type": "BIGINT",
+          "name": "Id",
+          "needs_judgment": false,
+          "script_derived": true,
+          "source_type": "integer"
+        },
+        {
+          "aurora_type": "VARCHAR(36)",
+          "name": "bvin",
+          "needs_judgment": false,
+          "script_derived": true,
+          "source_type": "string"
+        },
+        {
+          "aurora_type": "DECIMAL(18,2)",
+          "name": "Total",
+          "needs_judgment": false,
+          "script_derived": true,
+          "source_type": "decimal"
+        }
+      ],
+      "ddl_statements": [
+        "CREATE TABLE `Orders` (\n  `Id` BIGINT AUTO_INCREMENT NOT NULL,\n  `bvin` VARCHAR(36) NOT NULL,\n  `Total` DECIMAL(18,2),\n  PRIMARY KEY (`bvin`)\n);"
+      ],
+      "foreign_keys": [],
+      "indexes": [],
+      "primary_key": [
+        "bvin"
+      ],
+      "table_name": "Orders"
+    }
+  ],
+  "target_engine": "aurora_mysql",
+  "trade_offs": [
+    {
+      "description": "The 1 tables are translated deterministically from the source types; the deterministic draft's types, keys, indexes and foreign keys are kept unless listed as a change.",
+      "engine": "aurora_mysql",
+      "impact": "The relational model the application already uses stays as it is, so the migration risk sits in data movement and cut-over rather than in a redesign."
+    }
+  ],
+  "validation_failures": [],
+  "validation_passed": true
+}

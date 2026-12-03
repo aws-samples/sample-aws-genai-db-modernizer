@@ -16,6 +16,7 @@ dropped with a reason for a migration note, never quoted into a fake literal.
 
 from __future__ import annotations
 
+import datetime
 import math
 import re
 from dataclasses import dataclass
@@ -415,6 +416,30 @@ _PG_BOOLEAN_TEXT = r"\s*(?:t|tr|tru|true|f|fa|fal|fals|false|y|ye|yes|n|no|on|of
 _ZERO_DATE = r"0000-00-00(?:[ T]00:00:00(?:\.0+)?)?"
 _ZERO_DATE_TYPES = {"DATE", "DATETIME", "TIMESTAMP", "TIMESTAMPTZ"}
 _FLOATS = {"REAL", "DOUBLE", "FLOAT", "FLOAT4", "FLOAT8"}
+# A date or date and time Aurora MySQL reads as a DEFAULT (#2614): year first, either
+# with delimiters or as YYYYMMDD[HHMMSS].
+_MYSQL_DATE_TYPES = {"DATE", "DATETIME", "TIMESTAMP"}
+
+
+def _is_mysql_date(text: str) -> bool:
+    """Whether ``text`` is a date or date and time Aurora MySQL reads as a DEFAULT: year
+    first, with delimiters or as YYYYMMDD[HHMMSS], and a real calendar date and time."""
+    value = text.strip()
+    match = _MYSQL_DATE_DELIMITED.fullmatch(value) or _MYSQL_DATE_COMPACT.fullmatch(value)
+    if match is None:
+        return False
+    year, month, day, hour, minute, second = (int(n) if n else 0 for n in match.groups())
+    try:
+        datetime.datetime(year, month, day, hour, minute, second)
+    except ValueError:
+        return False
+    return True
+
+
+_MYSQL_DATE_DELIMITED = re.compile(
+    r"(\d{4})-(\d{1,2})-(\d{1,2})(?:[ T](\d{1,2}):(\d{1,2})(?::(\d{1,2})(?:\.\d+)?)?)?"
+)
+_MYSQL_DATE_COMPACT = re.compile(r"(\d{4})(\d{2})(\d{2})(?:(\d{2})(\d{2})(\d{2})(?:\.\d+)?)?")
 
 
 def _literal_misfit(
@@ -443,7 +468,11 @@ def _literal_misfit(
             reason=f"{why}, so the target DDL uses DEFAULT NULL instead.{rows}",
         )
     integers = _PG_INTEGERS if pg else _MYSQL_INTEGERS | {"BOOLEAN", "BOOL"}
-    if base in integers:
+    if not pg and base in _MYSQL_DATE_TYPES:
+        # #2614: MySQL reads a date year first only, and only a real one; a SQL Server
+        # '01/01/2000' and '2000-13-45' fail CREATE TABLE with ERROR 1067.
+        valid = _is_mysql_date(text)
+    elif base in integers:
         valid = bool(_full(_INTEGER_TEXT, text))
     elif base in {"NUMERIC", "DECIMAL"} | _FLOATS:
         valid = bool(_full(_DECIMAL_TEXT, text)) or bool(pg and _full(_PG_SPECIAL_NUMBER, text))

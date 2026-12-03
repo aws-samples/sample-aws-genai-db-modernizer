@@ -183,6 +183,21 @@ def _source_table(
     return found[0] if found else None
 
 
+# The types an earlier release's draft gave a source type it now drafts otherwise
+# (#2614, #2606): a design saved then holds them, and they are still that release's
+# translation, never a change the design made. family -> source base type -> types.
+_EARLIER_TRANSLATIONS: dict[str, dict[str, frozenset[str]]] = {
+    "sqlserver": {"uniqueidentifier": frozenset({"text"})},
+    "oracle": {"interval": frozenset({"text"})},
+}
+
+
+def _earlier_translation(raw: object, family: str, aurora_type: str) -> bool:
+    words = str(raw or "").strip().lower().split("(")[0].split()
+    base = words[0] if words else ""
+    return _norm(aurora_type) in _EARLIER_TRANSLATIONS.get(family, {}).get(base, frozenset())
+
+
 def _type_change(
     column: Mapping[str, Any],
     aurora_type: str,
@@ -195,11 +210,11 @@ def _type_change(
     if _norm(raw) == _norm(aurora_type):
         return SAME
     if translate:
-        return (
-            TRANSLATED
-            if drafted is not None and _norm(drafted) == _norm(aurora_type)
-            else (TYPE_CHANGED)
-        )
+        if drafted is not None and _norm(drafted) == _norm(aurora_type):
+            return TRANSLATED
+        if _earlier_translation(raw, family, aurora_type):
+            return TRANSLATED
+        return TYPE_CHANGED
     resolved = resolve_source_type(
         str(raw or ""),
         source_family=family,

@@ -77,6 +77,7 @@ from src.tools.schema.aurora_common.ddl_generator import (
     rendered_method,
     secondary_indexes,
     unique_index_names,
+    unique_not_kept_note,
 )
 from src.tools.schema.aurora_common.source_family import migration_strategy
 from src.tools.schema.aurora_common.sql_safety import (
@@ -501,6 +502,8 @@ def _structured_index(
         prefixes = plan.prefixes
         if plan.weakens_unique:
             notes.append(_key_prefix_note(table.table_name, spec.index_name, plan, unique))
+            if unique and plan.cut_strings:
+                notes.append(unique_not_kept_note(table.table_name, spec.index_name, plan))
             unique = False
     return _Index(
         name=spec.index_name,
@@ -800,6 +803,15 @@ def _index_notes(ddl: DdlResult) -> list[dict]:
         }
         for n in ddl.index_notes
         if n.get("kind") == "key_prefix"
+    ] + [
+        # #2614: a unique key Aurora MySQL keeps only on prefixes: application work.
+        {
+            "feature": "unique_key_not_kept",
+            "source_object": f"{n['table']}.{n['index']}",
+            "recommendation": n["reason"],
+        }
+        for n in ddl.index_notes
+        if n.get("kind") == "unique_not_kept"
     ]
 
 
@@ -811,6 +823,20 @@ def _row_size_notes(ddl: DdlResult) -> list[dict]:
         {"feature": "row_size", "source_object": n["table"], "recommendation": n["reason"]}
         for n in ddl.column_notes
         if n["kind"] == "row_size"
+    ]
+
+
+def _identity_key_notes(ddl: DdlResult) -> list[dict]:
+    """One deterministic app-layer note per Aurora MySQL AUTO_INCREMENT column the draft
+    gives a KEY of its own (#2614)."""
+    return [
+        {
+            "feature": "identity_key",
+            "source_object": f"{n['table']}.{n['column']}",
+            "recommendation": n["reason"],
+        }
+        for n in ddl.column_notes
+        if n["kind"] == "identity_key"
     ]
 
 
@@ -1090,6 +1116,7 @@ def merge_design_delta(
         + _default_notes(ddl)
         + _index_notes(ddl)
         + _row_size_notes(ddl)
+        + _identity_key_notes(ddl)
         + _renamed_notes(base)
         + left_out,
         "optimizations": [o.model_dump(mode="json") for o in contract.optimizations],
