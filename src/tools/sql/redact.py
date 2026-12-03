@@ -98,7 +98,8 @@ A newer reading never shows a character the redaction before it masks (the maint
 decision on #2539, #2635). That redaction is :mod:`src.tools.sql.redact_baseline`, a
 pinned copy of it: a text no newer reading applies to is redacted by it alone, and any
 other is redacted both ways and traced, and every character the baseline masks is
-masked in the result too (:func:`_union`).
+masked in the result too (:func:`_union`). A text whose comments nest too deep to read
+(each comment read as code is read in its own call) is masked whole, one value (#2643).
 
 Text the database already normalised has nothing left to replace and comes back
 unchanged, and redacting redacted text changes nothing (``redact(redact(t)) ==
@@ -579,7 +580,10 @@ def _redacted(
     key = (text, engine, mode, settings, True) if pl else (text, engine, mode, settings)
     cached = _CACHE.get(key)
     if cached is None:
-        cached = _redacted_uncached(text, engine, mode, settings, pl)
+        cached = _redacted_or_none(text, engine, mode, settings, pl)
+        if cached is None:
+            # Not cached: whether the stack runs out depends on the caller's depth (#2643).
+            return _all_masked(mode)
         _CACHE.put(key, cached)
     return cached
 
@@ -589,13 +593,30 @@ def _redacted_uncached(
 ) -> str:
     """One text redacted: main's redaction (:mod:`src.tools.sql.redact_baseline`), and
     for a text a newer reading reads differently, the union of the two (:func:`_union`).
-    ``pl``: the collection records the routine's language as PL/Python or PL/v8."""
+    ``pl``: the collection records the routine's language as PL/Python or PL/v8. A text
+    too deeply nested to read is masked whole (:func:`_redacted_or_none`)."""
+    out = _redacted_or_none(text, engine, mode, settings, pl)
+    return _all_masked(mode) if out is None else out
+
+
+def _redacted_or_none(
+    text: str, engine: str, mode: str, settings: SpanSettings, pl: bool = False
+) -> str | None:
+    """:func:`_redacted_uncached`, or ``None`` where the text is too deeply nested to
+    read."""
     pl = span_dialect(engine) == "postgresql" and (
         pl or _PL_LANGUAGE_CLAUSE_RE.search(text) is not None
     )
-    if not _reads_more(engine, pl):
-        return _baseline._redacted_uncached(text, engine, mode, settings)
-    return _union(text, engine, mode, settings, pl)
+    try:
+        if not _reads_more(engine, pl):
+            return _baseline._redacted_uncached(text, engine, mode, settings)
+        return _union(text, engine, mode, settings, pl)
+    except RecursionError:
+        # A comment redacted as code (a MySQL executable comment, a line comment that runs
+        # to the end, a cut block comment) holds the next one, and each is read in its own
+        # call: hundreds nested run out of stack in either pass. Such a text is one value,
+        # masked whole, and the collection goes on (#2643).
+        return None
 
 
 def _reads_more(engine: str, pl: bool) -> bool:

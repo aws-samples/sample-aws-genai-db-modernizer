@@ -615,6 +615,80 @@ class TestIdempotent:
                 assert redact_comment(tag, engine) == tag
 
 
+class TestDeeplyNestedComments:
+    """A comment redacted as code holds the next one: a MySQL executable comment, a line
+    comment that runs to the end of the text, a block comment cut at the end. Hundreds of
+    them nested ran out of stack (``RecursionError``) and stopped the collection. Such a
+    text is masked whole now, one value, and the collection goes on (#2643)."""
+
+    @pytest.mark.parametrize(
+        ("text", "engine"),
+        [
+            pytest.param(
+                text,
+                engine,
+                id=f"{name}-{engine or 'unknown'}",
+                # A cut block comment does not nest in these engines, so main never
+                # recursed on it: guards of what must not change.
+                marks=(
+                    [pytest.mark.passes_on_main]
+                    if name == "cut-block" and engine in ("mysql", "oracle", "db2", "")
+                    else []
+                ),
+            )
+            for name, text in (
+                ("executable-before-a-string", "/*!" * 500 + "'\\"),
+                ("executable", "/*!" * 600),
+                ("line", "-- " * 600 + "'Zeta"),
+                ("cut-block", "/*" * 600 + "'Zeta"),
+            )
+            for engine in ("mysql", "postgresql", "sqlserver", "oracle", "db2", "")
+        ],
+    )
+    def test_a_text_too_deep_to_read_is_redacted(self, text: str, engine: str) -> None:
+        for redact in (redact_literals, redact_definition):
+            out = redact(text, engine)
+            assert "Zeta" not in out, (redact.__name__, engine, out[:40])
+            assert redact(out, engine) == out
+
+    def test_a_collection_with_such_a_text_is_redacted_and_read_on(self) -> None:
+        payload = {
+            "metadata": {"source_database": {"engine": "mysql"}},
+            "queries": {
+                "query_patterns": [
+                    {"query_text": "/*!" * 500 + "'\\"},
+                    {"query_text": "SELECT a FROM t WHERE b = 'Zeta'"},
+                ]
+            },
+        }
+        rows = redact_collector_output(payload)["queries"]["query_patterns"]
+        assert [row["query_text"] for row in rows] == ["?", "SELECT a FROM t WHERE b = ?"]
+
+    def test_the_whole_masked_result_is_not_cached(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        # Whether the stack runs out depends on how deep the caller already is, so the
+        # whole-masked result is never stored for a later, shallower call.
+        from src.tools.sql import redact
+
+        text = "SELECT a FROM t WHERE b = 'Zeta' AND c = 'not cached'"
+
+        def deep(*_args: object) -> str:
+            raise RecursionError
+
+        monkeypatch.setattr(redact._baseline, "_redacted_uncached", deep)
+        assert redact_literals(text, "mysql") == "?"
+        monkeypatch.undo()
+        assert redact_literals(text, "mysql") == "SELECT a FROM t WHERE b = ? AND c = ?"
+
+    def test_the_issue_text_is_masked_whole(self) -> None:
+        assert redact_literals("/*!" * 500 + "'\\", "mysql") == "?"
+        assert redact_definition("/*!" * 500 + "'\\", "mysql") == "'?'"
+
+    @pytest.mark.passes_on_main  # what must not change
+    def test_a_few_nested_comments_read_as_before(self) -> None:
+        text = "/*!50000 SELECT /*!50001 a */ */ FROM t WHERE b = 'Zeta'"
+        assert redact_literals(text, "mysql") == "/*!? SELECT /*!? a */ */ FROM t WHERE b = ?"
+
+
 class TestLinearTime:
     """The comment scrub is linear: a quadratic one took 81 s on a 160k-character
     comment (review of #1631). Timed against the same code on a 10k-character comment,
