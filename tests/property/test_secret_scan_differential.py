@@ -227,6 +227,9 @@ _A, _B = "Ab1Cd2" + "x9", "Ef3Gh4" + "y8"  # pragma: allowlist secret
 @example(("SET @sql = N'ALTER LOGIN sa WITH PASSWORD=N''" + _A + "''." + _B + "''';", (_A, _B)))
 @example(("SET @c = 'password=q''[" + _A + _B + "]''';", (_A, _B)))
 @example((json.dumps({"cmd": "echo 'password=' " + _A + _B}), (_A, _B)))
+# #2630: a doubled quote followed by ``.`` and a word inside a nested value.
+@example(("EXEC('ALTER LOGIN sa WITH PASSWORD=''" + _A + "''." + _B + "''')", (_A, _B)))
+@example(("SET @sql = 'ALTER LOGIN sa WITH PASSWORD=''" + _A + "''" + _B + "''';", (_A, _B)))
 def test_the_scan_never_masks_or_finds_less_than_main(case: tuple[str, tuple[str, ...]]) -> None:
     text, parts = case
     _check(text, parts)

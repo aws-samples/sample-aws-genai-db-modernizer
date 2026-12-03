@@ -219,3 +219,79 @@ def test_an_escaped_quote_never_closes_a_string_around_the_key(engine: str | Non
     text = "x \\' y password=" + _A + "\\'." + _B
     assert _B not in _masked(text, engine)
     assert _B not in private_scan.redact(text, narrow_key_names=True).text
+
+
+# -- #2630: a doubled quote inside a nested value ------------------------------------
+
+
+@pytest.mark.parametrize("engine", _ENGINES)
+@pytest.mark.parametrize(
+    "text",
+    [
+        "EXEC('ALTER LOGIN sa WITH PASSWORD=''{a}''.{b}''')",
+        "SET @sql = 'ALTER LOGIN sa WITH PASSWORD=''{a}''.{b}''';",
+        "EXEC sp_executesql N'ALTER LOGIN sa WITH PASSWORD=''{a}''{b}'''",
+        "EXECUTE IMMEDIATE 'ALTER USER app IDENTIFIED BY x PASSWORD=''{a}''.{b}'' ACCOUNT UNLOCK';",
+        "EXEC('ALTER LOGIN sa WITH PASSWORD=''{a}''-{b}''')",
+        "EXEC('ALTER LOGIN sa WITH PASSWORD=''{a}''_{b}''')",
+        "EXEC('ALTER LOGIN sa WITH PASSWORD=''{a}''#{b}''')",
+        "EXEC('ALTER LOGIN sa WITH PASSWORD=''{a}''${b}''')",
+        "EXEC('ALTER LOGIN sa WITH PASSWORD=''{a}''@{b}''')",
+        "EXEC('ALTER LOGIN sa WITH PASSWORD=''{a}''({b}''')",
+    ],
+    ids=[
+        "exec-dotted",
+        "set-dotted",
+        "sp-executesql-glued",
+        "execute-immediate",
+        "dash",
+        "underscore",
+        "hash",
+        "dollar",
+        "at",
+        "parenthesis",
+    ],
+)
+def test_a_doubled_quote_inside_a_nested_value_keeps_no_part_of_it(
+    engine: str | None, text: str
+) -> None:
+    """``''<a>''.<b>''``: the doubled quote after ``<a>`` is followed by ``.`` and a
+    word character, so it is part of the value, which runs to the doubled quote that
+    closes it (#2630). Comment masking and the CI redaction keep neither part."""
+    from ci.llm import private_scan
+
+    text = text.format(a=_A, b=_B)
+    assert secret_findings(text, source_engine=engine) == ["password value at line 1"]
+    masked = _masked(text, engine)
+    assert _A not in masked and _B not in masked, masked
+    for narrow in (False, True):
+        out = private_scan.redact(text, narrow_key_names=narrow)
+        assert _A not in out.text and _B not in out.text, out.text
+
+
+@pytest.mark.passes_on_main  # what must not change: a separator still ends the value
+@pytest.mark.parametrize("engine", _ENGINES)
+def test_a_nested_value_still_ends_at_a_doubled_quote_before_a_separator(
+    engine: str | None,
+) -> None:
+    """The text after a nested value that closes before ``,`` or whitespace stays
+    (#2630 changes only a doubled quote followed by a word)."""
+    head, tail = "SET @sql = N'CREATE LOGIN app WITH PASSWORD=''", "'', CHECK_POLICY=OFF'"
+    assert _masked(head + _A + tail, engine) == head + "?" + tail
+    assert _masked(head + _A + "'' AND x", engine) == head + "?'' AND x"
+
+
+# Each shape is a nested value of ``n`` doubled-quote runs that do not close it.
+_NESTED_SHAPES = {
+    "dotted-words": lambda n: "EXEC('PASSWORD=''" + "a''." * (n // 5) + "''')",
+    "glued-words": lambda n: "EXEC('PASSWORD=''" + "a''x" * (n // 5) + "''')",
+}
+
+
+@pytest.mark.passes_on_main  # a cost guard: main's walk stops at the first doubled quote
+@pytest.mark.parametrize("make", list(_NESTED_SHAPES.values()), ids=list(_NESTED_SHAPES))
+def test_the_nested_value_walk_is_linear(make) -> None:  # type: ignore[no-untyped-def]
+    """#2658 review: the walk over a nested value reads each doubled quote once."""
+    from tests.unit.tools.sql._timing import assert_linear
+
+    assert_linear(make, lambda text: credential_spans(text), sizes=(2_000, 16_000))
