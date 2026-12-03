@@ -499,6 +499,142 @@ class TestPlPythonAndPlV8Bodies:
         assert "Zeta" not in redact_definition('select "Zeta" from t', "mysql")
 
 
+class TestPlCommentsRegexAndQuotedBodies:
+    """A quote in a PL/Python or PL/v8 comment or JavaScript regular expression no longer
+    shifts which quotes pair, a single-quoted body is read in its language, and the
+    ``LANGUAGE`` clause is found with a comment or a quoted name before the language
+    (#2637)."""
+
+    @pytest.mark.parametrize(
+        ("language", "body"),
+        [
+            ("plpython3u", "# don't\nx = 'Zeta Q 4111'"),
+            ("plpython3u", "x = 1  # it's\nreturn 'Zeta Q 4111'"),
+            ("plv8", "// it's\nvar s = 'Zeta Q 4111';"),
+            ("plv8", "var r = /`/; var s = `Zeta Q 4111`;"),
+            ("plv8", "var r = /'/g; return 'Zeta Q 4111';"),
+            ("plv8", "var s = `${ x /* ` */ } Zeta Q 4111`;"),
+        ],
+    )
+    @pytest.mark.parametrize("after", [False, True])
+    def test_a_string_after_a_comment_or_a_regex_is_masked(
+        self, language: str, body: str, after: bool
+    ) -> None:
+        text = _function(language, body, after=after)
+        for redact in (redact_definition, redact_literals):
+            out = redact(text, "postgresql")
+            assert "Zeta" not in out and "4111" not in out, (redact.__name__, out)
+            assert redact(out, "postgresql") == out
+            assert "public.f()" in out
+
+    @pytest.mark.parametrize(
+        "text",
+        [
+            "CREATE FUNCTION f() RETURNS text AS 'return \"Zeta Q 4111\"' LANGUAGE plpythonu",
+            "CREATE FUNCTION f() RETURNS text LANGUAGE plv8 AS 'return \"Zeta Q 4111\";'",
+            "CREATE FUNCTION f() RETURNS text LANGUAGE plv8 AS 'return ''it''''s Zeta Q 4111'';'",
+            "CREATE FUNCTION f() RETURNS text LANGUAGE plv8 AS E'return \"Zeta Q 4111\";'",
+        ],
+    )
+    def test_a_single_quoted_body_is_read_in_its_language(self, text: str) -> None:
+        for redact in (redact_definition, redact_literals):
+            out = redact(text, "postgresql")
+            assert "Zeta" not in out and "4111" not in out, (redact.__name__, out)
+            assert redact(out, "postgresql") == out
+
+    @pytest.mark.parametrize("body", ['return /*" Zeta Q 4111 */', "return /*` Zeta Q 4111 */"])
+    def test_a_quote_after_a_sql_comment_opener_in_a_quoted_body_is_read(self, body: str) -> None:
+        # ``/*`` is SQL's: the body's own readings read the quote after it.
+        text = f"CREATE FUNCTION f() RETURNS text AS '{body}'"
+        out = redact_definition(text, "postgresql", language="plpython3u")
+        assert "Zeta" not in out
+        assert redact_definition(out, "postgresql", language="plpython3u") == out
+
+    @pytest.mark.passes_on_main  # main reads no regular expression; guards the new reading
+    @pytest.mark.parametrize("body", ["*/'\nEXECUTE '", "x */'Zeta\n'", "*/'\nEXECUTE '*/"])
+    def test_a_slash_whose_line_the_redaction_joins_reads_the_same_again(self, body: str) -> None:
+        # A ``/`` that opens no regular expression on its line still opens none once
+        # the redaction has joined that line to the next.
+        text = _function("plpython3u", body)
+        out = redact_definition(text, "postgresql")
+        assert "Zeta" not in out
+        assert redact_definition(out, "postgresql") == out
+
+    def test_a_single_quoted_body_keeps_its_code(self) -> None:
+        text = "CREATE FUNCTION f() RETURNS text AS 'return \"Zeta\" + x' LANGUAGE plpythonu"
+        assert redact_definition(text, "postgresql") == (
+            "CREATE FUNCTION f() RETURNS text AS 'return ''?'' + x' LANGUAGE plpythonu"
+        )
+
+    @pytest.mark.parametrize(
+        "clause",
+        [
+            "LANGUAGE /*c*/ plpython3u",
+            "LANGUAGE/*c*/plpython3u",
+            'LANGUAGE U&"plv8"',
+            "LANGUAGE -- c\n plv8",
+            "LANGUAGE E'plv8'",
+            "LANGUAGE /* a /* b */ c */ plv8",
+            "LANGUAGE /*" + "x" * 300 + "*/ plv8",
+            'LANGUAGE U&"\\0070lv8"',
+        ],
+    )
+    def test_the_language_clause_is_found_in_query_text(self, clause: str) -> None:
+        text = f'CREATE FUNCTION f() RETURNS text {clause} AS $$ return "Zeta Q 4111" $$'
+        assert "Zeta" not in redact_literals(text, "postgresql")
+
+    @pytest.mark.parametrize(
+        "unit", ["language -- ", "language /* ", "LANGUAGE plv8 ", 'language "', "language '"]
+    )
+    def test_reading_the_language_clause_takes_time_in_proportion_to_the_text(
+        self, unit: str
+    ) -> None:
+        from src.tools.sql.redact import _clause_languages
+        from tests.unit.tools.sql._timing import assert_linear
+
+        def text(chars: int) -> str:
+            return (unit * (chars // len(unit) + 1))[:chars]
+
+        assert_linear(text, _clause_languages, sizes=(20_000, 160_000))
+
+    @pytest.mark.passes_on_main  # main reads no template expression; guards the new scan
+    def test_deeply_nested_templates_are_read_without_recursion(self) -> None:
+        body = "var s = " + "`${" * 3000 + " 'Zeta Q 4111' " + "}`" * 3000 + ";"
+        out = redact_definition(_function("plv8", body), "postgresql")
+        assert "Zeta" not in out
+
+    @pytest.mark.parametrize(
+        "unit",
+        ["x = /'/; ", "= / ", "`${ '`' } ", "# it's\n", "// it's\n"],
+        ids=["regex", "slash-after-operator", "template", "python-comment", "js-comment"],
+    )
+    def test_a_long_body_takes_time_in_proportion_to_its_length(self, unit: str) -> None:
+        from src.tools.sql.redact import _js_spans, _python_spans
+        from tests.unit.tools.sql._timing import assert_linear
+
+        def body(chars: int) -> str:
+            return (unit * (chars // len(unit) + 1))[:chars]
+
+        def read(text: str) -> None:
+            _js_spans(text)
+            _python_spans(text)
+
+        assert_linear(body, read, sizes=(10_000, 160_000))
+
+    @pytest.mark.passes_on_main  # what must not change
+    @pytest.mark.parametrize(
+        ("language", "body"),
+        [
+            ("plv8", "var x = a / b / c; return x;"),
+            ("plpython3u", "# a note\nreturn x"),
+            ("plv8", "// a note\nreturn x;"),
+        ],
+    )
+    def test_code_and_comments_with_no_string_are_kept(self, language: str, body: str) -> None:
+        text = _function(language, body)
+        assert redact_definition(text, "postgresql") == text
+
+
 class TestSeededValues:
     @pytest.mark.parametrize("engine", ENGINES)
     def test_no_seeded_value_survives(self, engine: str) -> None:

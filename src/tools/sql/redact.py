@@ -58,7 +58,9 @@ What is kept, because it is structure the routing parser reads and holds no valu
   PL/Python or PL/v8 ``$`` body (the routine language the collection records, or a
   ``LANGUAGE`` the text names) also quotes strings with ``"``, backticks and triple
   quotes, so each of those is masked too, whole where it runs into SQL's own spans
-  (#2540); its comments and regular expression literals are not read (#2637);
+  (#2540). Its comments and JavaScript regular expression literals are read as the
+  language reads them, so a quote in one opens no string, and a body written as a
+  single-quoted string (``AS '...'``) is read the same way (#2637);
 - names: quoted identifiers are never touched; neither are bind variables
   (``@p1``, ``:id``, ``$1``, ``?``).
 
@@ -608,7 +610,7 @@ def _redacted_or_none(
     """:func:`_redacted_uncached`, or ``None`` where the text is too deeply nested to
     read."""
     pl = span_dialect(engine) == "postgresql" and (
-        pl or _PL_LANGUAGE_CLAUSE_RE.search(text) is not None
+        pl or any(_pl_language(name) for name in _clause_languages(text, settings, loose=True))
     )
     try:
         if not _reads_more(engine, pl, text):
@@ -803,9 +805,19 @@ _EXISTING_BIND_RE = {
 # (``plpython3u``, ``plpythonu``, ...) and PL/v8 (``plv8``, and its ``plcoffee`` and ``plls``).
 _PL_LANGUAGE = r"pl/?(?:python\w*|v8\w*|coffee|ls)"
 _PL_LANGUAGE_RE = re.compile(rf"\s*['\"]?{_PL_LANGUAGE}['\"]?\s*", re.IGNORECASE)
-# A ``LANGUAGE`` clause naming one, anywhere in the text (before or after the body, or in
-# a ``DO``): read loosely, since reading a body that way only masks more.
-_PL_LANGUAGE_CLAUSE_RE = re.compile(rf"\blanguage\s+['\"]?{_PL_LANGUAGE}\b", re.IGNORECASE)
+# A ``LANGUAGE`` clause's name (before or after the body, or in a ``DO``), read on the
+# text with its comments and dollar-quoted bodies blanked, so a comment or a body never
+# names one and a comment of any length or nesting may stand before the name
+# (``LANGUAGE /*c*/ plv8``). The name may be quoted (``'plv8'``, ``E'plv8'``, ``"plv8"``,
+# ``U&"plv8"`` with its escapes, #2637). Every match is bounded, so the scan is linear.
+_LANGUAGE_WORD_RE = re.compile(r"language", re.IGNORECASE)
+_LANGUAGE_NAME_RE = re.compile(
+    r"\blanguage\s++(?:(U&)?\"((?:[^\"]|\"\"){0,64}+)\"|[Ee]?'((?:[^'\\]|''){0,64}+)'"
+    r"|([A-Za-z_]\w{0,63}+))",
+    re.IGNORECASE,
+)
+# A ``U&"..."`` name's escapes: ``\XXXX``, ``\+XXXXXX`` and ``\\``.
+_UNICODE_ESCAPE_RE = re.compile(r"\\(?:\+([0-9A-Fa-f]{6})|([0-9A-Fa-f]{4})|(\\))")
 # The strings of such a body: ``"..."``, ``'...'`` and a JavaScript template (backticks),
 # a backslash escaping the next character, and Python's triple-quoted strings.
 _PL_QUOTES = "'\"`"
@@ -815,6 +827,42 @@ _PL_OPENER_RE = re.compile(r"\"\"\"|'''|['\"`]")
 _PL_STOPS = {
     closer: re.compile(re.escape(closer) + r"|\\") for closer in ("'", '"', "`", "'''", '"""')
 }
+
+
+def _clause_languages(
+    text: str, settings: SpanSettings | None = None, *, loose: bool = False
+) -> frozenset[str]:
+    """The language names a PostgreSQL text's own ``LANGUAGE`` clauses give, lower-cased
+    and unquoted (:data:`_LANGUAGE_NAME_RE`). ``loose``: a ``LANGUAGE`` written in a
+    comment or a body counts too (reading a PL body's strings only masks more)."""
+    if not _LANGUAGE_WORD_RE.search(text):
+        return frozenset()
+    chars = list(text)
+    for start, end, opener in spans(text, literals_and_comments_for("postgresql", settings)):
+        if opener in ("--", "/*") or opener.startswith("$"):
+            chars[start:end] = " " * (end - start)
+    names: set[str] = set()
+    read = "".join(chars) + ("\n" + text if loose else "")
+    for match in _LANGUAGE_NAME_RE.finditer(read):
+        unicode, quoted, string, bare = match.groups()
+        if quoted is not None:
+            name = quoted.replace('""', '"')
+            if unicode:
+                name = _UNICODE_ESCAPE_RE.sub(_unescaped_code_point, name)
+        elif string is not None:
+            name = string.replace("''", "'")
+        else:
+            name = bare
+        names.add(name.lower())
+    return frozenset(names)
+
+
+def _unescaped_code_point(match: re.Match[str]) -> str:
+    six, four, backslash = match.groups()
+    if backslash:
+        return "\\"
+    point = int(six or four, 16)
+    return chr(point) if point <= 0x10FFFF else ""
 
 
 def _pl_language(language: str | None) -> bool:
@@ -833,6 +881,185 @@ def _pl_string_end(text: str, start: int, opener: str) -> int:
 
 
 _PL_STRINGS = Grammar(_PL_OPENER_RE, _pl_string_end, frozenset())
+
+# Python's and JavaScript's own readings of such a body (#2637): a quote in a comment or a
+# regular expression literal opens no string, so the strings after it pair as the language
+# reads them. The language of a body is not told apart, so both are read, with the plain
+# reading above, and every string any of them reads is masked. A comment is not masked:
+# the SQL readings read the body's comments as they always did.
+_PY_NEXT_RE = re.compile(r"\"\"\"|'''|['\"#]")
+_JS_NEXT_RE = re.compile(r"//|/\*|['\"`/]")
+_TEMPLATE_STOP_RE = re.compile(r"[\\`]|\$\{")
+_EXPRESSION_STOP_RE = re.compile(r"//|/\*|['\"`{}]")
+# A ``/`` opens a regular expression after an operator, an opening bracket or one of
+# these keywords; after a name, a number or a closing bracket it divides.
+_JS_REGEX_AFTER = frozenset("(,=:[!&|?{};+-*%<>~^")
+_JS_REGEX_KEYWORD_RE = re.compile(
+    r"(?<![\w$])(?:return|typeof|case|do|else|in|of|new|delete|void|throw|instanceof|yield"
+    r"|await)$"
+)
+# The most characters a regular expression literal is read for its end, so the scan stays
+# linear. One that does not close within them, or on its line, is no literal: its ``/``
+# divides, and the other readings read what follows it.
+_JS_REGEX_MAX = 512
+
+
+def _pl_plain_spans(text: str) -> list[tuple[int, int, str]]:
+    """The strings :data:`_PL_STRINGS` reads in ``text``; one left open runs to the end.
+    A ``/*`` opens nothing here: it is SQL's, and the SQL readings read it."""
+    found = list(spans(text, _PL_STRINGS))
+    blanked = _blanked(text, _PL_STRINGS, found)
+    opens = [at for at in (blanked.find(q) for q in _PL_QUOTES) if at >= 0]
+    if opens:
+        cut = min(opens)
+        found = [span for span in found if span[1] <= cut] + [(cut, len(text), text[cut])]
+    return found
+
+
+def _python_spans(text: str) -> list[tuple[int, int, str]]:
+    """The strings Python reads in ``text``, past its ``#`` comments; one left open runs
+    to the end."""
+    out: list[tuple[int, int, str]] = []
+    i = 0
+    while (match := _PY_NEXT_RE.search(text, i)) is not None:
+        start, opener = match.start(), match.group()
+        if opener == "#":
+            newline = text.find("\n", start)
+            i = len(text) if newline < 0 else newline
+            continue
+        end = _pl_string_end(text, start, opener)
+        if end < 0:
+            out.append((start, len(text), opener))
+            break
+        out.append((start, end, opener))
+        i = end
+    return out
+
+
+def _js_spans(text: str) -> list[tuple[int, int, str]]:
+    """The strings JavaScript reads in ``text`` (``'...'``, ``"..."``, a template with
+    its ``${...}`` expressions, a regular expression literal), past its ``//`` and
+    ``/* */`` comments; one left open runs to the end."""
+    out: list[tuple[int, int, str]] = []
+    n = len(text)
+    i = 0
+    while (match := _JS_NEXT_RE.search(text, i)) is not None:
+        start, opener = match.start(), match.group()
+        if opener == "//":
+            newline = text.find("\n", start)
+            i = n if newline < 0 else newline
+            continue
+        if opener == "/*":
+            close = text.find("*/", start + 2)
+            i = n if close < 0 else close + 2
+            continue
+        if opener == "/":
+            end = _js_regex_end(text, start) if _js_regex_may_start(text, start) else -1
+            if end < 0:
+                i = start + 1
+                continue
+        elif opener == "`":
+            end = _js_template_end(text, start)
+        else:
+            end = _pl_string_end(text, start, opener)
+            if end < 0:
+                end = n
+        out.append((start, end, opener))
+        i = end
+    return out
+
+
+def _js_regex_may_start(text: str, start: int) -> bool:
+    k = start
+    while k > 0 and text[k - 1].isspace():
+        k -= 1
+    if k == 0 or text[k - 1] in _JS_REGEX_AFTER:
+        return True
+    return _JS_REGEX_KEYWORD_RE.search(text, max(0, k - 12), k) is not None
+
+
+def _js_regex_end(text: str, start: int) -> int:
+    """Where a regular expression literal opened at ``start`` ends (its flags included),
+    or ``-1`` where none closes on its line within :data:`_JS_REGEX_MAX` characters (the
+    ``/`` divides). A literal running to the end would not read the same once the text
+    after it is redacted, so it is none either."""
+    n = len(text)
+    limit = min(n, start + _JS_REGEX_MAX)
+    k = start + 1
+    in_class = False
+    while k < limit:
+        ch = text[k]
+        if ch == "\\":
+            k += 2
+            continue
+        if ch == "\n":
+            return -1
+        if in_class:
+            in_class = ch != "]"
+        elif ch == "[":
+            in_class = True
+        elif ch == "/":
+            k += 1
+            while k < n and (text[k].isalnum() or text[k] == "_"):
+                k += 1
+            return k
+        k += 1
+    return -1
+
+
+def _js_template_end(text: str, start: int) -> int:
+    """Where a JavaScript template opened at ``start`` ends, its ``${...}`` expressions
+    (with their strings, comments and nested templates) inside it; the end of ``text``
+    when it is left open. Iterative, so no nesting runs out of stack."""
+    n = len(text)
+    k = start + 1
+    # One entry per open template (-1) or ``${`` expression (its open ``{`` count).
+    stack = [-1]
+    while k < n:
+        if stack[-1] < 0:
+            match = _TEMPLATE_STOP_RE.search(text, k)
+            if match is None:
+                return n
+            k = match.end()
+            stop = match.group()
+            if stop == "\\":
+                k += 1
+            elif stop == "`":
+                stack.pop()
+                if not stack:
+                    return k
+            else:
+                stack.append(0)
+            continue
+        match = _EXPRESSION_STOP_RE.search(text, k)
+        if match is None:
+            return n
+        at, stop = match.start(), match.group()
+        k = at + 1
+        if stop == "//":
+            newline = text.find("\n", at)
+            if newline < 0:
+                return n
+            k = newline
+        elif stop == "/*":
+            close = text.find("*/", at + 2)
+            if close < 0:
+                return n
+            k = close + 2
+        elif stop in "'\"":
+            end = _pl_string_end(text, at, stop)
+            if end < 0:
+                return n
+            k = end
+        elif stop == "`":
+            stack.append(-1)
+        elif stop == "{":
+            stack[-1] += 1
+        elif stack[-1] == 0:
+            stack.pop()
+        else:
+            stack[-1] -= 1
+    return n
 
 
 class _Redactor:
@@ -987,11 +1214,14 @@ class _Redactor:
         if pl:
             # A PL/Python or PL/v8 body: its strings, ``"..."`` ones too, are masked with
             # what the SQL readings hide; the code around a string reads as SQL (#2540).
-            strings = self._found(text, _PL_STRINGS, _PL_QUOTES)
+            strings = _pl_plain_spans(text) + _python_spans(text) + _js_spans(text)
             merged = _both_readings(
                 found, strings, self.grammar.identifiers, _PL_STRINGS.identifiers, keep_mine=True
             )
-            if merged != found:
+            # A ``/`` that opens no regular expression here can open one once the
+            # redaction joins its line to the next or shortens what follows it, so a body
+            # with one is confirmed by another pass (``_traced``).
+            if merged != found or "/" in text:
                 self.disagreed = True
                 found = merged
         forced = self._forced_spans(pos, found) if self.forced else []
@@ -1219,6 +1449,15 @@ class _Redactor:
                 body_text = (" " if body_text.s[:1] in "?$:" else "") + body_text
                 body_text += " " if body_text.s[-1:] in "?$:0123456789" else ""
             return head + body_text + tail, False
+        if self.pl and opens_routine_body(before):
+            # A PL/Python or PL/v8 body written as a string (``AS '...'``) is read as one
+            # in its language; one in another form (``E'...'``, ``U&'...'``) is one value
+            # (#2637).
+            if opener != "'" or replaced_from != start:
+                return head + "?" + tail, False
+            code, code_pos = _unescaped(inner, inner_pos, opener)
+            redacted = self._redact(code, code_pos, numbering, body=True, pl=True)
+            return self._reread(head + _escaped(redacted, opener) + tail, 0, opener), False
         if _DYNAMIC_SQL_RE.search(before) or (body and self._is_statement(inner)):
             code, code_pos = _unescaped(inner, inner_pos, opener)
             redacted = self._redact(code, code_pos, numbering, body=body)
