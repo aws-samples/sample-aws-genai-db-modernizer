@@ -27,14 +27,15 @@ PostgreSQL -> Aurora MySQL
     double precision -> DOUBLE; numeric(p,s) -> DECIMAL(p,s) (bare numeric is
     a residual: MySQL DECIMAL needs a precision); money -> DECIMAL(19,2);
     boolean -> BOOLEAN; char(n) -> CHAR(n) (VARCHAR(n) above 255);
-    varchar(n) -> VARCHAR(n) (LONGTEXT above 16383); text, citext and
+    varchar(n) -> VARCHAR(n) (LONGTEXT above 16383; kept in a key too, where an
+    over-long key keys a prefix, #2614); text, citext and
     unbounded varchar -> LONGTEXT; bytea -> LONGBLOB; date -> DATE;
     timestamp[tz](p) -> DATETIME(p) (MySQL TIMESTAMP stops in 2038; the tz
     variants carry a "store UTC" app-layer note); time[tz](p) -> TIME(p); json/jsonb/hstore/arrays -> JSON; uuid -> CHAR(36);
     inet/cidr -> VARCHAR(43); macaddr -> VARCHAR(17); macaddr8 -> VARCHAR(23);
     xml -> LONGTEXT; bit(n) -> BIT(n); oid -> INT UNSIGNED;
-    geometry/geography -> GEOMETRY. A LONGTEXT/LONGBLOB/JSON/GEOMETRY column,
-    or a VARCHAR over 768 characters, that is part of a key or index is a
+    geometry/geography -> GEOMETRY. A LONGTEXT/LONGBLOB/JSON/GEOMETRY column
+    that is part of a key or index is a
     residual (MySQL cannot index it directly), and so is a LONGTEXT/LONGBLOB/
     JSON/GEOMETRY column with a DEFAULT (MySQL 8 takes only an expression
     default there). interval, tsvector, tsquery,
@@ -347,7 +348,6 @@ def _render_mysql(p: _Parsed) -> str | None:
 # --- Cross engine -----------------------------------------------------------
 
 _MYSQL_VARCHAR_MAX = 16383  # utf8mb4 characters in a 65,535-byte row
-_MYSQL_INDEX_CHARS = 768  # 3072-byte InnoDB key / 4 bytes per utf8mb4 character
 _PG_TO_MYSQL_FIXED = {
     "smallint": "SMALLINT",
     "integer": "INT",
@@ -401,12 +401,8 @@ def _pg_to_mysql_type(p: _Parsed, indexed: bool) -> TypeResolution | str | None:
     if p.base == "varchar":
         if not p.params or p.params[0] > _MYSQL_VARCHAR_MAX:
             return "LONGTEXT"
-        if indexed and p.params[0] > _MYSQL_INDEX_CHARS:
-            return _residual(
-                f"VARCHAR({_MYSQL_INDEX_CHARS})",
-                f"Indexed varchar({p.params[0]}) exceeds the Aurora MySQL index key length; "
-                "confirm a shorter VARCHAR or a prefix index.",
-            )
+        # #2614: the length the source states is kept, also in a key; a key over the
+        # 3,072-byte limit keys a prefix of it (ddl_generator.mysql_key_plan).
         return f"VARCHAR({p.params[0]})"
     if p.base == "char":
         n = p.params[0] if p.params else 1
@@ -429,7 +425,11 @@ def _pg_to_mysql_type(p: _Parsed, indexed: bool) -> TypeResolution | str | None:
 
 
 def _mysql_lob_guard(
-    result: TypeResolution | str | None, what: str, indexed: bool, has_default: bool
+    result: TypeResolution | str | None,
+    what: str,
+    indexed: bool,
+    has_default: bool,
+    stated_length: bool = False,
 ) -> TypeResolution | str | None:
     """A residual for an Aurora MySQL LOB/JSON/GEOMETRY column in a key or index (no full
     index key, ERROR 1170) or with a DEFAULT (an expression default only). ``what`` names
@@ -439,11 +439,14 @@ def _mysql_lob_guard(
         return result
     before = result.reason + " " if isinstance(result, TypeResolution) and result.reason else ""
     if indexed:
-        return _residual(
+        return TypeResolution(
             "VARCHAR(255)",
-            f"{before}{what} column is part of a key or index, but its Aurora MySQL type "
-            f"{aurora_type} cannot be indexed directly; confirm a VARCHAR(n) length, a "
+            needs_judgment=True,
+            reason=f"{before}{what} column is part of a key or index, but its Aurora MySQL "
+            f"type {aurora_type} cannot be indexed directly; confirm a VARCHAR(n) length, a "
             "generated column or a prefix/functional index.",
+            # #2614: only a length nobody stated may be sized to share a key.
+            key_length_guess=not stated_length,
         )
     if has_default:
         return _residual(
@@ -456,8 +459,9 @@ def _mysql_lob_guard(
 
 def _pg_to_mysql(p: _Parsed, indexed: bool, has_default: bool) -> TypeResolution | str | None:
     what = "array" if p.arrays else p.base
+    stated = p.base in ("varchar", "char") and bool(p.params)
     return _mysql_lob_guard(
-        _pg_to_mysql_type(p, indexed), f"PostgreSQL {what}", indexed, has_default
+        _pg_to_mysql_type(p, indexed), f"PostgreSQL {what}", indexed, has_default, stated
     )
 
 
@@ -554,6 +558,7 @@ _SQLSERVER_NATIVE = {
     "nvarchar": ("max_text", None),
     "varbinary": ("varbinary", None),
     "binary": ("binary", None),
+    "uniqueidentifier": ("uuid", None),
 }
 _NATIVE_LABEL = {"oracle": "Oracle", "sqlserver": "SQL Server"}
 # SQL Server's own varbinary(n) ceiling. Aurora MySQL shares 65,535 bytes across a
@@ -755,6 +760,10 @@ def _hetero_base_type(
         return f"VARBINARY({length})" if length <= _MYSQL_INLINE_VARBINARY_MAX else "LONGBLOB"
     if kind == "binary":
         return _binary_type(length, pg)
+    if kind == "uuid":
+        # #2614: a 16-byte value, written as 36 characters; CHAR(36) can be a key, where
+        # the normalized fallback (TEXT) cannot (ERROR 1170).
+        return "UUID" if pg else "CHAR(36)"
     if kind == "date0":
         return "TIMESTAMP(0)" if pg else "DATETIME"
     if kind == "datetime3":

@@ -86,6 +86,7 @@ MYSQLD_TEST_FILES=(
   tests/integration/test_view_scripts_mysql.py
   tests/unit/tools/database/test_disposable_engine_definer.py
   tests/integration/test_collect_mysql_lob_lengths.py
+  tests/integration/test_sample_drafts_mysql.py
 )
 
 sha256_of() {

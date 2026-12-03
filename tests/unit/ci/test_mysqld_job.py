@@ -631,6 +631,8 @@ def test_the_script_lists_the_step_1_routine_script_tests() -> None:
         "tests/unit/tools/database/test_disposable_engine_definer.py",
         # the collector's LOB sizes on MySQL and MariaDB, named by doc claims (#2620)
         "tests/integration/test_collect_mysql_lob_lengths.py",
+        # each sample's Aurora MySQL draft and design create on the server (#2614)
+        "tests/integration/test_sample_drafts_mysql.py",
     ]
 
 

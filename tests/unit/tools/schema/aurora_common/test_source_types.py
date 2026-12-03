@@ -226,7 +226,6 @@ def test_pg_to_mysql(raw, max_length, expected):
     [
         ("character varying", None, "VARCHAR(255)"),  # unbounded and indexed
         ("text", None, "VARCHAR(255)"),
-        ("character varying", 1000, "VARCHAR(768)"),  # over the index key length
     ],
 )
 def test_pg_to_mysql_indexed_unbounded_text_is_a_residual(raw, max_length, fallback):
@@ -236,6 +235,16 @@ def test_pg_to_mysql_indexed_unbounded_text_is_a_residual(raw, max_length, fallb
     assert res is not None and res.needs_judgment
     assert res.aurora_type == fallback
     assert res.reason
+
+
+def test_pg_to_mysql_indexed_varchar_keeps_the_length_the_source_states():
+    """#2614 review: a varchar(1000) in a key stays VARCHAR(1000); the key takes a prefix
+    (ddl_generator.mysql_key_plan), never a shorter column."""
+    res = resolve_source_type(
+        "character varying", source_family="postgresql", target=MY, max_length=1000, indexed=True
+    )
+    assert res is not None and not res.needs_judgment
+    assert res.aurora_type == "VARCHAR(1000)"
 
 
 def test_pg_bare_numeric_to_mysql_is_a_residual():

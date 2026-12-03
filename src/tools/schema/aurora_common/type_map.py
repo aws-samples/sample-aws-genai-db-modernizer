@@ -43,6 +43,9 @@ class TypeResolution:
     needs_judgment: bool
     reason: str = ""
     note: str = ""
+    # #2614: a VARCHAR length chosen only so the column can be keyed on Aurora MySQL; the
+    # draft may shorten it so a key of several such columns fits 3,072 bytes.
+    key_length_guess: bool = False
 
 
 def _apply_negative_scale(precision: int, scale: int) -> tuple[int, int]:

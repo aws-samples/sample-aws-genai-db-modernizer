@@ -17,6 +17,7 @@ per schema, and the draft names the table ``<schema>.<table>`` in its notes and 
 
 from __future__ import annotations
 
+import hashlib
 import re
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field, replace
@@ -433,11 +434,14 @@ def _mysql_primary_key_prefixes(
 
     prefixes: dict[str, int] = {}
     missing: list[str] = []
+    cut_strings = {c.lower() for c in plan.cut_strings}
     for pos, (name, key) in enumerate(zip(names, lower, strict=True)):
         chosen = plan.prefixes[pos] if plan.prefixes else None
         if chosen is None:
             continue
-        if known.get(key) is None:
+        if key in cut_strings:
+            prefixes[key] = chosen  # #2614: the column keeps the length the source states
+        elif known.get(key) is None:
             missing.append(name)
         else:
             prefixes[key] = chosen
@@ -448,6 +452,8 @@ def _mysql_primary_key_prefixes(
             "VARCHAR(n) type. The draft adds none, since a prefix would make the key stricter "
             "than the source's."
         )
+    if plan.cut_strings:
+        notes.append(unique_not_kept_note(table.table_name, "PRIMARY", plan, "primary key"))
     cut = [c for c in plan.shrunk if known.get(c.lower()) is not None]
     if cut:
         note(
@@ -482,7 +488,21 @@ def _create_table_sql(
         [c.fragment for c in columns],
         [(c, prefixes.get(c.lower())) for c in table.primary_key or []],
         schema=schema,
+        identity_key=identity_key(
+            dialect, [c.name for c in columns if c.identity], table.primary_key or []
+        ),
     )
+
+
+def identity_key(dialect: Dialect, identity: list[str], primary_key: list[str]) -> str | None:
+    """The Aurora MySQL AUTO_INCREMENT column that needs a KEY of its own (#2614): MySQL
+    takes one only as the first column of a key (ERROR 1075), and a SQL Server identity
+    column need not be in any. None when the column leads the primary key, or there is none.
+    """
+    if dialect is not MYSQL or len(identity) != 1:
+        return None
+    first = primary_key[0].lower() if primary_key else None
+    return None if identity[0].lower() == first else identity[0]
 
 
 def render_create_table(
@@ -492,11 +512,13 @@ def render_create_table(
     primary_key: list[tuple[str, int | None]],
     *,
     schema: str | None = None,
+    identity_key: str | None = None,
 ) -> str:
     """One CREATE TABLE statement: each column fragment on its own line, then the PRIMARY
-    KEY (column, Aurora MySQL key prefix or None) when there is one; the table in
-    ``schema`` when given (#2455). A saved design's ``generated_ddl`` is rebuilt through
-    this on every read (#2199)."""
+    KEY (column, Aurora MySQL key prefix or None) when there is one, then on Aurora MySQL
+    ``KEY (<identity_key>)`` for an AUTO_INCREMENT column the primary key does not lead
+    (#2614); the table in ``schema`` when given (#2455). A saved design's
+    ``generated_ddl`` is rebuilt through this on every read (#2199)."""
     lines = [f"  {f}" for f in fragments]
     if primary_key:
         pk_cols = ", ".join(
@@ -504,6 +526,8 @@ def render_create_table(
             for pos, (c, _) in enumerate(primary_key)
         )
         lines.append(f"  PRIMARY KEY ({pk_cols})")
+    if identity_key is not None:
+        lines.append(f"  KEY ({dialect.q(identity_key)})")
     body = ",\n".join(lines)
     return f"CREATE TABLE {quote_table(dialect, table_name, schema)} (\n{body}\n);"
 
@@ -789,6 +813,9 @@ class KeyPlan:
     prefixes: list[int | None] | None = None
     defaulted: list[str] = field(default_factory=list)  # TEXT/BLOB columns given the default
     shrunk: list[str] = field(default_factory=list)  # prefixes cut to fit 3072 bytes
+    # #2614: CHAR/VARCHAR/BINARY/VARBINARY columns, of the length the source states, given a
+    # prefix so the key fits 3072 bytes; the column keeps its length, the key does not.
+    cut_strings: list[str] = field(default_factory=list)
     fits: bool = True
     key_bytes: int = 0
 
@@ -826,6 +853,8 @@ def mysql_key_plan(
     fixed = 0
     # (position, requested chars or bytes, bytes per unit, defaulted) of each shrinkable part
     flex: list[tuple[int, int, int, bool]] = []
+    # Whole string parts: (position, width, bytes per unit).
+    strings: list[tuple[int, int, int]] = []
     for pos, name in enumerate(index_columns):
         base, length = types.get(name.lower(), ("", None))
         source = known[pos] if known and pos < len(known) else None
@@ -839,8 +868,23 @@ def mysql_key_plan(
                 flex.append((pos, source, unit, False))
             else:
                 fixed += width * unit
+                strings.append((pos, width, unit))
         else:
             fixed += _MYSQL_OTHER_PART_BYTES
+    cut: set[int] = set()
+    wanted_flex = sum(w * u for _, w, u, _ in flex)
+    has_lob = any(
+        types.get(n.lower(), ("", None))[0] in _MYSQL_TEXT_TYPES | _MYSQL_BLOB_TYPES
+        for n in index_columns
+    )
+    if strings and not has_lob and fixed + wanted_flex > MYSQL_MAX_KEY_BYTES:
+        # #2614: whole strings over the limit take a prefix too, never a shorter type. A
+        # key with a TEXT or BLOB part keeps its rule: it fits with a useful prefix, or is
+        # not created.
+        for pos, width, unit in strings:
+            fixed -= width * unit
+            flex.append((pos, width, unit, False))
+            cut.add(pos)
     if not flex:
         return KeyPlan(key_bytes=fixed)
     prefixes: list[int | None] = [None] * len(index_columns)
@@ -857,6 +901,13 @@ def mysql_key_plan(
             chars = max(chars, 1)
         if chars < wanted:
             plan.shrunk.append(index_columns[pos])
+            if pos in cut:
+                plan.cut_strings.append(index_columns[pos])
+        elif pos in cut:
+            prefixes[pos] = None  # the whole column fits after all: no prefix
+            budget -= chars * unit
+            remaining -= 1
+            continue
         elif defaulted:
             plan.defaulted.append(index_columns[pos])
         prefixes[pos] = chars
@@ -865,6 +916,9 @@ def mysql_key_plan(
     plan.key_bytes = MYSQL_MAX_KEY_BYTES - budget
     if budget < 0:
         plan.fits = False
+    plan.cut_strings = [
+        index_columns[pos] for pos in sorted(cut) if index_columns[pos] in plan.cut_strings
+    ]
     return plan
 
 
@@ -959,6 +1013,28 @@ def _pk_copy_include_notes(table: AgentTable) -> list[dict]:
     ]
 
 
+def unique_not_kept_note(table: str, index: str, plan: KeyPlan, what: str = "unique index") -> dict:
+    """The note for a unique key Aurora MySQL can keep only on prefixes of columns whose
+    length the source states (#2614): their whole values are over the 3,072-byte key limit,
+    so the target does not enforce the source's uniqueness. It becomes an app-layer note
+    the migration risks count as application work (``unique_key_not_kept``)."""
+    cols = ", ".join(plan.cut_strings)
+    return {
+        "table": table,
+        "index": index,
+        "kind": "unique_not_kept",
+        "reason": (
+            f"The {what} is not kept on Aurora MySQL: {cols} keep their source lengths, and "
+            f"their whole values are over the {MYSQL_MAX_KEY_BYTES}-byte key limit (4 bytes per "
+            "character on utf8mb4), so the key holds only a prefix of them. Rows the source "
+            "keeps apart can collide on that prefix and fail the load, and the target does "
+            "not enforce the source's uniqueness. Resolve it before you move the table: "
+            "enforce it in the application, key a hash of the values in a generated column, "
+            "or shorten the columns once the data allows it."
+        ),
+    }
+
+
 def _key_prefix_note(table: str, index: str, plan: KeyPlan, unique: bool) -> dict:
     """The index note for a prefix the source did not have (``kind`` key_prefix)."""
     parts = []
@@ -972,6 +1048,11 @@ def _key_prefix_note(table: str, index: str, plan: KeyPlan, unique: bool) -> dic
         parts.append(
             f"Key prefix shortened on {', '.join(plan.shrunk)} to keep the key within "
             f"{MYSQL_MAX_KEY_BYTES} bytes (4 bytes per character on utf8mb4)."
+        )
+    if plan.cut_strings:
+        parts.append(
+            f"{', '.join(plan.cut_strings)} keep the lengths the source states; only the "
+            "index keys a prefix of them."
         )
     parts.append("Confirm the lengths against the values and the queries.")
     if unique:
@@ -1168,6 +1249,8 @@ def _index_sql(
                 )
             if plan.defaulted or plan.shrunk:
                 notes.append(_key_prefix_note(table.table_name, idx.index_name, plan, unique))
+                if unique and plan.cut_strings:
+                    notes.append(unique_not_kept_note(table.table_name, idx.index_name, plan))
                 unique = False  # a UNIQUE prefix index would reject rows the source accepts
         try:
             statement = render_index(
@@ -1674,6 +1757,77 @@ def _align_foreign_keys(
         )
 
 
+def _mysql_part_bytes(aurora_type: str) -> int:
+    """The bytes one key part of ``aurora_type`` takes in an Aurora MySQL key with no prefix
+    (4 per character on utf8mb4), as ``mysql_key_plan`` counts them."""
+    base, length = _key_part(aurora_type)
+    if base in _MYSQL_CHAR_TYPES:
+        return 4 * (length if length is not None else (1 if base == "CHAR" else 255))
+    if base in _MYSQL_BINARY_TYPES:
+        return length if length is not None else (1 if base == "BINARY" else 255)
+    return _MYSQL_OTHER_PART_BYTES
+
+
+def _fit_mysql_keys(pending: _PendingTable) -> None:
+    """Shorten the VARCHAR lengths the draft chose only so a column can be keyed
+    (``key_length_guess``: a string in a key whose source states no length) until each
+    key they share fits 3,072 bytes (#2614). Each such column takes an even share of what
+    the key's other parts leave, so a key of four lengthless parts gets VARCHAR(192) each,
+    not a 4,080-byte key of VARCHAR(255) that fails with ERROR 1071. A key with a TEXT or BLOB
+    part, a source prefix, or no such column is left to ``mysql_key_plan``, which keys a
+    prefix of a length the source states and never shortens it. The reason of each
+    shortened column says so."""
+    table = pending.table
+    keys = [list(table.primary_key or [])] + [
+        idx.columns
+        for idx in carried_indexes(table, MYSQL)
+        if not idx.prefix_lengths and index_method(idx) not in _MYSQL_NO_PREFIX_METHODS
+    ]
+    shortened: dict[int, int] = {}
+    for key in keys:
+        positions = [pending.position(c) for c in key]
+        if not key or any(pos is None for pos in positions):
+            continue
+        plans = [pending.plans[pos] for pos in positions if pos is not None]
+        types = [p.resolution.aurora_type for p in plans]
+        if any(_key_part(t)[0] in _MYSQL_TEXT_TYPES | _MYSQL_BLOB_TYPES for t in types):
+            continue
+        guessed = [
+            pos
+            for pos, p in zip(positions, plans, strict=True)
+            if pos is not None
+            and p.resolution.key_length_guess
+            and not p.judged
+            and _key_part(p.resolution.aurora_type)[0] == "VARCHAR"
+        ]
+        if not guessed or sum(_mysql_part_bytes(t) for t in types) <= MYSQL_MAX_KEY_BYTES:
+            continue
+        fixed = sum(
+            _mysql_part_bytes(p.resolution.aurora_type)
+            for pos, p in zip(positions, plans, strict=True)
+            if pos not in guessed
+        )
+        share = (MYSQL_MAX_KEY_BYTES - fixed) // (4 * len(guessed))
+        if share < 1:
+            continue
+        for pos in guessed:
+            current = _key_part(pending.plans[pos].resolution.aurora_type)[1] or 255
+            if share < current:
+                shortened[pos] = min(share, shortened.get(pos, share))
+                plan = pending.plans[pos]
+                plan.resolution = replace(plan.resolution, aurora_type=f"VARCHAR({shortened[pos]})")
+    for pos, length in shortened.items():
+        plan = pending.plans[pos]
+        plan.resolution = replace(
+            plan.resolution,
+            reason=(
+                f"{plan.resolution.reason} Sized to VARCHAR({length}) so the key it shares with "
+                f"other columns fits the {MYSQL_MAX_KEY_BYTES}-byte Aurora MySQL key limit "
+                "(4 bytes per character on utf8mb4); confirm the longest value fits."
+            ),
+        )
+
+
 def _same_type(a: str, b: str) -> bool:
     return " ".join(a.upper().split()) == " ".join(b.upper().split())
 
@@ -1777,6 +1931,15 @@ def _generate(
     schemas_of = schemas_by_name(tables) if qualified else {}
 
     left_out: list[dict] = []
+    if dialect is MYSQL:
+        # #2614: a direct caller (the draft a model reads) gets the names the design base
+        # gives them; on a base already renamed this changes nothing.
+        tables, renamed = mysql_fitted_names(tables, qualified)
+        notes += [
+            {"table": r["table"], "index": r["name"], "kind": "renamed",
+             "reason": f"Created as {r['new_name']}: {r['reason']}."}
+            for r in renamed
+        ]  # fmt: skip
     entries: list[TableDDL | _PendingTable] = []
     for unnamed in tables:
         schema = unnamed.schema_name if qualified else None
@@ -1789,7 +1952,11 @@ def _generate(
             left_out.append(_unsafe(source_table.table_name, "table", source_table.table_name))
             entries.append(_unsafe_table(source_table, dialect))
             continue
-        entries.append(_PendingTable(_without_unsafe_columns(source_table, left_out), ref, schema))
+        entries.append(
+            _PendingTable(
+                _without_unsafe_columns(source_table, left_out, dialect=dialect), ref, schema
+            )
+        )
     pending = [e for e in entries if isinstance(e, _PendingTable)]
     referenced = _referenced_columns(pending, schemas_of)
     for p in pending:
@@ -1812,6 +1979,7 @@ def _generate(
     if dialect is MYSQL:
         _align_foreign_keys(pending, schemas_of, column_notes)
         for p in pending:
+            _fit_mysql_keys(p)
             protected = _key_columns(p.table, dialect) | referenced.get(_ref_key(*p.ref), set())
             _fit_mysql_row(p, protected, column_notes)
 
@@ -1835,6 +2003,23 @@ def _generate(
             )
             for c, plan in zip(table.columns, entry.plans, strict=True)
         ]
+        auto = identity_key(
+            dialect, [c.name for c in columns if c.identity], table.primary_key or []
+        )
+        if auto is not None:
+            column_notes.append(
+                {
+                    "table": table.table_name,
+                    "column": auto,
+                    "kind": "identity_key",
+                    "reason": (
+                        f"KEY ({auto}) added: Aurora MySQL takes an AUTO_INCREMENT column only "
+                        "as the first column of a key (ERROR 1075), and the source's identity "
+                        "column does not lead its primary key. The key holds no rule the "
+                        "source does not have."
+                    ),
+                }
+            )
         table_ddls.append(
             TableDDL(
                 table_name=table.table_name,
@@ -1950,7 +2135,7 @@ def quotable_tables(
         if has_unprintable(label):
             left_out.append(_unsafe(label, "table", label))
             continue
-        table = _without_unsafe_columns(source, left_out, label)
+        table = _without_unsafe_columns(source, left_out, label, dialect)
         if source.columns and not table.columns:
             # Every column left out: no CREATE TABLE has anything to declare.
             left_out.append(
@@ -2150,6 +2335,66 @@ def _renamed_index(label: str, idx: AgentIndex, new: str, held: str) -> dict:
     return record
 
 
+#: The most characters Aurora MySQL takes in an index or constraint name (ERROR 1059).
+MYSQL_MAX_NAME_CHARS = 64
+_MYSQL_NAME_HASH_CHARS = 8
+
+
+def mysql_name(name: str) -> str:
+    """``name`` as Aurora MySQL can take it (#2614): unchanged within 64 characters, else
+    its first 55 characters, ``_`` and 8 hex digits of its SHA-256, so two long names never
+    meet and the same name gets the same new one in every run."""
+    if len(name) <= MYSQL_MAX_NAME_CHARS:
+        return name
+    digest = hashlib.sha256(name.encode()).hexdigest()[:_MYSQL_NAME_HASH_CHARS]
+    return f"{name[: MYSQL_MAX_NAME_CHARS - _MYSQL_NAME_HASH_CHARS - 1]}_{digest}"
+
+
+_MYSQL_LONG_NAME = (
+    "Aurora MySQL takes at most 64 characters in an index or constraint name (ERROR 1059); "
+    "use the new name wherever a script names this {kind}"
+)
+
+
+def mysql_fitted_names(
+    tables: list[AgentTable], qualified: bool = False
+) -> tuple[list[AgentTable], list[dict]]:
+    """``tables`` with every index and foreign key name over 64 characters renamed for
+    Aurora MySQL (``mysql_name``, #2614), each one recorded for an app-layer note
+    (``index_renamed``, ``foreign_key_renamed``)."""
+    out: list[AgentTable] = []
+    renamed: list[dict] = []
+    for t in tables:
+        label = design_table_name(t, qualified)
+        update: dict = {}
+        if any(mysql_name(i.index_name) != i.index_name for i in t.indexes or []):
+            indexes = []
+            for idx in t.indexes or []:
+                new = mysql_name(idx.index_name)
+                if new != idx.index_name:
+                    renamed.append(
+                        _renamed_index(label, idx, new, _MYSQL_LONG_NAME.format(kind="index"))
+                    )
+                    idx = idx.model_copy(update={"index_name": new})
+                indexes.append(idx)
+            update["indexes"] = indexes
+        if any(mysql_name(f.constraint_name) != f.constraint_name for f in t.foreign_keys or []):
+            fks = []
+            for fk in t.foreign_keys or []:
+                new = mysql_name(fk.constraint_name)
+                if new != fk.constraint_name:
+                    renamed.append(
+                        {"table": label, "kind": "foreign key", "name": fk.constraint_name,
+                         "new_name": new, "feature": "foreign_key_renamed",
+                         "reason": _MYSQL_LONG_NAME.format(kind="foreign key")}
+                    )  # fmt: skip
+                    fk = fk.model_copy(update={"constraint_name": new})
+                fks.append(fk)
+            update["foreign_keys"] = fks
+        out.append(t.model_copy(update=update) if update else t)
+    return out, renamed
+
+
 def unique_index_names(
     tables: list[AgentTable],
     dialect: Dialect,
@@ -2181,7 +2426,12 @@ def unique_index_names(
     differently. Each such index takes the design's name before any other index keeps or
     gets one, and another table's index that clashes with it is renamed instead. When a
     table or another design name of the step already has it, the index is renamed too,
-    and its record's ``design_name`` says what the design calls it."""
+    and its record's ``design_name`` says what the design calls it.
+
+    On Aurora MySQL, which scopes index names per table, only the names over 64 characters
+    are renamed (``mysql_fitted_names``, #2614)."""
+    if dialect is MYSQL:
+        return mysql_fitted_names(tables, qualified)
     if dialect is not POSTGRES:
         return tables, []
 
@@ -2253,18 +2503,41 @@ def _design_renamed(label: str, idx: AgentIndex, new: str, held: str | None) -> 
     return _renamed_index(label, idx, new, "the saved schema design creates it under this name")
 
 
+#: Why an Aurora MySQL draft leaves out a column whose name ends in a space (#2614).
+TRAILING_SPACE_REASON = (
+    "its name ends in a space, which Aurora MySQL refuses in a column name (ERROR 1166); "
+    "rename the column on the target and load it under the new name"
+)
+
+
+def _refused_column_name(name: str, dialect: Dialect | None) -> str | None:
+    """Why a column of this name is left out, or None when the draft can create it."""
+    if has_unprintable(name):
+        return UNSAFE_NAME_REASON
+    if dialect is MYSQL and name != name.rstrip(" "):
+        return TRAILING_SPACE_REASON
+    return None
+
+
 def _without_unsafe_columns(
-    table: AgentTable, left_out: list[dict], label: str | None = None
+    table: AgentTable,
+    left_out: list[dict],
+    label: str | None = None,
+    dialect: Dialect | None = None,
 ) -> AgentTable:
-    """``table`` without the columns whose name cannot be quoted, each left out (under
-    ``label``, the design's name for it, default its name); its primary key too when it
-    names one of them. Its indexes and foreign keys are kept: the one that names such a
-    column is left out where it is rendered."""
-    unsafe = [c for c in table.columns if has_unprintable(c.column_name)]
+    """``table`` without the columns whose name cannot be quoted, or on Aurora MySQL
+    (``dialect``) ends in a space (#2614), each left out (under ``label``, the design's
+    name for it, default its name); its primary key too when it names one of them. Its
+    indexes and foreign keys are kept: the one that names such a column is left out where
+    it is rendered."""
+    why = {c.column_name: _refused_column_name(c.column_name, dialect) for c in table.columns}
+    unsafe = [c for c in table.columns if why[c.column_name]]
     if not unsafe:
         return table
     label = label or table.table_name
-    left_out += [_unsafe(label, "column", c.column_name) for c in unsafe]
+    left_out += [
+        {**_unsafe(label, "column", c.column_name), "reason": why[c.column_name]} for c in unsafe
+    ]
     names = {c.column_name for c in unsafe}
     update: dict = {"columns": [c for c in table.columns if c.column_name not in names]}
     if any(c in names for c in table.primary_key or []):
