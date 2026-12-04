@@ -60,7 +60,11 @@ What is kept, because it is structure the routing parser reads and holds no valu
   quotes, so each of those is masked too, whole where it runs into SQL's own spans
   (#2540). Its comments and JavaScript regular expression literals are read as the
   language reads them, so a quote in one opens no string, and a body written as a
-  single-quoted string (``AS '...'``) is read the same way (#2637);
+  single-quoted string (``AS '...'``) is read the same way (#2637). PL/JS is read as
+  PL/v8 is. A body in PL/Java or another procedural language (PL/Perl, PL/Tcl, PL/Lua,
+  PL/R, ...) quotes strings in forms redaction does not read, so it is one value, masked
+  whole; its language is the routine's recorded one, or with none the text's own
+  ``LANGUAGE`` clause, never a comment (#2638);
 - names: quoted identifiers are never touched; neither are bind variables
   (``@p1``, ``:id``, ``$1``, ``?``).
 
@@ -485,10 +489,17 @@ def redact_definition(
     replaced by ``?`` inside its own quotes; numbers are kept (module docstring).
     ``settings`` are the source's string settings, by default the active ones.
     ``language``: the routine's language as the collection records it (``PLPYTHON3U``),
-    read with any ``LANGUAGE`` the text names (#2540)."""
+    read with any ``LANGUAGE`` the text names (#2540, #2638)."""
     if not text or not _MAYBE_LITERAL_RE.search(text):
         return text
-    return _redacted(text, _engine(source_engine), "definition", settings, _pl_language(language))
+    return _redacted(
+        text,
+        _engine(source_engine),
+        "definition",
+        settings,
+        _pl_language(language),
+        _opaque_language(language) if language else None,
+    )
 
 
 def redact_comment(text: str, source_engine: str | None) -> str:
@@ -576,16 +587,23 @@ _MAX_PASSES = 4
 
 
 def _redacted(
-    text: str, engine: str, mode: str, settings: SpanSettings | None, pl: bool = False
+    text: str,
+    engine: str,
+    mode: str,
+    settings: SpanSettings | None,
+    pl: bool = False,
+    opaque: bool | None = None,
 ) -> str:
     """One text redacted, cached (:class:`_SizeBoundCache`): a job reads its collector
     output many times, and every read redacts it (:func:`redact_collector_output`)."""
     settings = settings or active_span_settings()
-    # A PL/Python or PL/v8 routine's text is keyed apart (#2540).
-    key = (text, engine, mode, settings, True) if pl else (text, engine, mode, settings)
+    # A routine's text whose recorded language is read apart is keyed apart (#2540, #2638).
+    key: tuple[Any, ...] = (text, engine, mode, settings)
+    if pl or opaque is not None:
+        key = (*key, pl, opaque)
     cached = _CACHE.get(key)
     if cached is None:
-        cached = _redacted_or_none(text, engine, mode, settings, pl)
+        cached = _redacted_or_none(text, engine, mode, settings, pl, opaque)
         if cached is None:
             # Not cached: whether the stack runs out depends on the caller's depth (#2643).
             return _all_masked(mode)
@@ -594,28 +612,49 @@ def _redacted(
 
 
 def _redacted_uncached(
-    text: str, engine: str, mode: str, settings: SpanSettings, pl: bool = False
+    text: str,
+    engine: str,
+    mode: str,
+    settings: SpanSettings,
+    pl: bool = False,
+    opaque: bool | None = None,
 ) -> str:
     """One text redacted: main's redaction (:mod:`src.tools.sql.redact_baseline`), and
     for a text a newer reading reads differently, the union of the two (:func:`_union`).
-    ``pl``: the collection records the routine's language as PL/Python or PL/v8. A text
-    too deeply nested to read is masked whole (:func:`_redacted_or_none`)."""
-    out = _redacted_or_none(text, engine, mode, settings, pl)
+    ``pl``: the collection records the routine's language as PL/Python, PL/v8 or PL/JS;
+    ``opaque``: as another procedural language, whose bodies are masked whole (#2638), or
+    ``None`` where no language is recorded and the text's own clause decides. A
+    text too deeply nested to read is masked whole (:func:`_redacted_or_none`)."""
+    out = _redacted_or_none(text, engine, mode, settings, pl, opaque)
     return _all_masked(mode) if out is None else out
 
 
 def _redacted_or_none(
-    text: str, engine: str, mode: str, settings: SpanSettings, pl: bool = False
+    text: str,
+    engine: str,
+    mode: str,
+    settings: SpanSettings,
+    pl: bool = False,
+    opaque: bool | None = None,
 ) -> str | None:
     """:func:`_redacted_uncached`, or ``None`` where the text is too deeply nested to
     read."""
-    pl = span_dialect(engine) == "postgresql" and (
+    postgresql = span_dialect(engine) == "postgresql"
+    pl = postgresql and (
         pl or any(_pl_language(name) for name in _clause_languages(text, settings, loose=True))
     )
+    # A recorded language decides whether the bodies are masked whole; with none, the
+    # text's own clause does, never a comment or a body (#2638). Either only ever turns
+    # masking on.
+    opaque = postgresql and (
+        opaque
+        if opaque is not None
+        else any(_opaque_language(name) for name in _clause_languages(text, settings))
+    )
     try:
-        if not _reads_more(engine, pl, text):
+        if not (opaque or _reads_more(engine, pl, text)):
             return _baseline._redacted_uncached(text, engine, mode, settings)
-        return _union(text, engine, mode, settings, pl)
+        return _union(text, engine, mode, settings, pl, opaque)
     except RecursionError:
         # A comment redacted as code (a MySQL executable comment, a line comment that runs
         # to the end, a cut block comment) holds the next one, and each is read in its own
@@ -647,7 +686,14 @@ _DYNAMIC_SQL_WORD_RE = re.compile(r"exec", re.IGNORECASE)
 _UNION_ROUNDS = 8
 
 
-def _union(text: str, engine: str, mode: str, settings: SpanSettings, pl: bool = False) -> str:
+def _union(
+    text: str,
+    engine: str,
+    mode: str,
+    settings: SpanSettings,
+    pl: bool = False,
+    opaque: bool = False,
+) -> str:
     """``text`` redacted with the newer readings, never showing a character main's
     redaction masks (the maintainer decision on #2539, #2635).
 
@@ -665,7 +711,7 @@ def _union(text: str, engine: str, mode: str, settings: SpanSettings, pl: bool =
         return _all_masked(mode)
     forced: frozenset[int] = frozenset()
     for _ in range(_UNION_ROUNDS):
-        new = _traced(_Redactor(engine, mode, settings, pl=pl, forced=forced), text)
+        new = _traced(_Redactor(engine, mode, settings, pl=pl, opaque=opaque, forced=forced), text)
         shown = _shown_beyond(new, base)
         if not shown:
             return new.s
@@ -803,7 +849,7 @@ _EXISTING_BIND_RE = {
 
 # The procedural languages whose bodies quote a string with ``"`` too (#2540): PL/Python
 # (``plpython3u``, ``plpythonu``, ...) and PL/v8 (``plv8``, and its ``plcoffee`` and ``plls``).
-_PL_LANGUAGE = r"pl/?(?:python\w*|v8\w*|coffee|ls)"
+_PL_LANGUAGE = r"pl/?(?:python\w*|v8\w*|coffee|ls|js\w*)"
 _PL_LANGUAGE_RE = re.compile(rf"\s*['\"]?{_PL_LANGUAGE}['\"]?\s*", re.IGNORECASE)
 # A ``LANGUAGE`` clause's name (before or after the body, or in a ``DO``), read on the
 # text with its comments and dollar-quoted bodies blanked, so a comment or a body never
@@ -818,6 +864,11 @@ _LANGUAGE_NAME_RE = re.compile(
 )
 # A ``U&"..."`` name's escapes: ``\XXXX``, ``\+XXXXXX`` and ``\\``.
 _UNICODE_ESCAPE_RE = re.compile(r"\\(?:\+([0-9A-Fa-f]{6})|([0-9A-Fa-f]{4})|(\\))")
+# Any other procedural language (PL/Perl, PL/Tcl, PL/Lua, PL/R, PL/Java, ...) quotes
+# strings in forms redaction does not read (Perl's ``q()`` and heredocs, Tcl's braces,
+# Lua's long brackets), so its bodies are masked whole (#2638). PL/pgSQL reads as SQL.
+_OPAQUE_LANGUAGE = r"(?:pl/?(?!pgsql\b|python|v8|coffee\b|ls\b|js)\w+|javau?)"
+_OPAQUE_LANGUAGE_RE = re.compile(rf"\s*['\"]?{_OPAQUE_LANGUAGE}['\"]?\s*", re.IGNORECASE)
 # The strings of such a body: ``"..."``, ``'...'`` and a JavaScript template (backticks),
 # a backslash escaping the next character, and Python's triple-quoted strings.
 _PL_QUOTES = "'\"`"
@@ -866,8 +917,14 @@ def _unescaped_code_point(match: re.Match[str]) -> str:
 
 
 def _pl_language(language: str | None) -> bool:
-    """Whether a routine language a collection records is PL/Python or PL/v8."""
+    """Whether a routine language a collection records is PL/Python, PL/v8 or PL/JS."""
     return bool(language) and _PL_LANGUAGE_RE.fullmatch(str(language)) is not None
+
+
+def _opaque_language(language: str | None) -> bool:
+    """Whether a routine language a collection records is a procedural language whose
+    bodies are masked whole (#2638)."""
+    return bool(language) and _OPAQUE_LANGUAGE_RE.fullmatch(str(language)) is not None
 
 
 def _pl_string_end(text: str, start: int, opener: str) -> int:
@@ -1068,7 +1125,8 @@ class _Redactor:
 
     ``readings``: the newer readings too (Db2's own, #2537); without them the redaction
     is main's (:mod:`src.tools.sql.redact_baseline`). ``pl``: a ``$`` routine body is
-    PL/Python or PL/v8, and its own strings are read too (#2540). ``forced``: characters
+    PL/Python or PL/v8, and its own strings are read too (#2540). ``opaque``: a routine
+    body is in another procedural language, and is one value (#2638). ``forced``: characters
     of the text masked whatever any reading says (:func:`_union`)."""
 
     def __init__(
@@ -1079,6 +1137,7 @@ class _Redactor:
         *,
         readings: bool = True,
         pl: bool = False,
+        opaque: bool = False,
         forced: frozenset[int] = frozenset(),
     ) -> None:
         self.engine = engine
@@ -1101,6 +1160,7 @@ class _Redactor:
         self.forced = forced
         self.readings = readings
         self.pl = readings and pl
+        self.opaque = readings and opaque
         # Whether the last redaction masked a run the readings disagree on, or a cut
         # text's tail: then ``_traced`` confirms it with another pass.
         self.disagreed = False
@@ -1442,6 +1502,9 @@ class _Redactor:
             if self.quoted:
                 return head + "?" + tail, False
             return _traced_text(numbering.take()), False
+        if self.opaque and (opener.startswith("$") or opens_routine_body(before)):
+            # A body in a procedural language redaction does not read: one value (#2638).
+            return head + "?" + tail, False
         if opener.startswith("$"):
             body_text = self._redact(inner, inner_pos, numbering, body=True, pl=self.pl)
             if body_text.s != inner:

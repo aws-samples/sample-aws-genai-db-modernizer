@@ -6,7 +6,8 @@
 ``src/tools/sql/redact_baseline.py`` is main's redaction, pinned
 (``tests/unit/tools/sql/test_redact_baseline_pinned.py``). The public redaction masks the
 union of what it masks and what the newer readings mask (Db2's own reading of a
-backslash, #2537; a PL/Python or PL/v8 body's own strings, #2540). This test checks the
+backslash, #2537; a PL/Python or PL/v8 body's own strings, #2540; a body in another
+procedural language masked whole, #2638). This test checks the
 union against the baseline differentially, on generated text in every dialect: Db2 with
 dynamic SQL (``EXECUTE``, ``EXECUTE IMMEDIATE``, ``PREPARE``) and strings ending in a
 backslash, and PL/Python and PL/v8 bodies with their language named in the text or
@@ -171,12 +172,25 @@ _PL_SHAPES = st.sampled_from(
 # A differential guard: main shows what main shows, so it passes there (#2637, #2638).
 @pytest.mark.passes_on_main
 @settings(max_examples=scaled(3000), deadline=None, suppress_health_check=list(HealthCheck))
-@given(st.sampled_from(["plpython3u", "plv8"]), _PL_SHAPES, _PL_BODY, st.booleans())
+@given(
+    st.sampled_from(["plpython3u", "plv8", "pljs", "plperl", "pltcl", "pllua", "plr"]),
+    _PL_SHAPES,
+    _PL_BODY,
+    st.booleans(),
+)
 # The review of #2635: a PL/v8 body where main's confirming passes mask what the PL
 # reading alone shows, whole and cut.
 @example("plv8", "DO $${body}$$ LANGUAGE {lang}", "'\\'\"'``\"'\"'\\''\"'\"\x01)", False)
 @example("plv8", "DO LANGUAGE {lang} $${body}", "'\\'\"'``\"'\"'\\''\"'\"\x01", False)
 @example("plpython3u", "DO LANGUAGE {lang} $$ {body} $$", 'return "\x01"', False)
+# #2638: a language whose strings redaction does not read.
+@example(
+    "plperl",
+    "CREATE FUNCTION f() RETURNS text LANGUAGE {lang} AS $function$ {body} $function$",
+    'my $x = "\x01"; return $x;',
+    False,
+)
+@example("pltcl", "DO $${body}$$ LANGUAGE {lang}", "return {\x01}", True)
 # #2637: a quote in a comment or a regular expression, and a single-quoted body.
 @example(
     "plpython3u",

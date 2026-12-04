@@ -499,6 +499,121 @@ class TestPlPythonAndPlV8Bodies:
         assert "Zeta" not in redact_definition('select "Zeta" from t', "mysql")
 
 
+class TestOtherProceduralLanguages:
+    """PL/Perl, PL/Tcl, PL/Lua, PL/R and any other procedural language but PL/pgSQL,
+    PL/Python and PL/v8 quote strings in forms redaction does not read (``"..."``, Perl's
+    ``q()`` and heredocs, Tcl's braces, Lua's long brackets), so such a body is one value,
+    masked whole. PL/JS, PL/v8's successor, is read as PL/v8 is (#2638)."""
+
+    @pytest.mark.parametrize(
+        ("language", "body"),
+        [
+            ("plperl", 'my $x = "Zeta Q 4111"; return $x;'),
+            ("plperlu", "return q(Zeta Q 4111);"),
+            ("pltcl", "return {Zeta Q 4111}"),
+            ("pltclu", 'set x "Zeta Q 4111"; return $x'),
+            ("pllua", "return [[Zeta Q 4111]]"),
+            ("plluau", 'return "Zeta Q 4111"'),
+            ("plr", 'return("Zeta Q 4111")'),
+            ("plsh", "#!/bin/sh\necho Zeta Q 4111"),
+        ],
+    )
+    @pytest.mark.parametrize("after", [False, True])
+    def test_a_body_in_a_language_not_read_is_masked_whole(
+        self, language: str, body: str, after: bool
+    ) -> None:
+        text = _function(language, body, after=after)
+        for redact in (redact_definition, redact_literals):
+            out = redact(text, "postgresql")
+            assert "Zeta" not in out and "4111" not in out, (redact.__name__, out)
+            assert "$function$?$function$" in out
+            assert redact(out, "postgresql") == out
+            assert "public.f()" in out
+
+    @pytest.mark.parametrize("language", ["PLPERL", "pltcl", "pllua", "plr"])
+    def test_the_routine_language_names_the_body_language(self, language: str) -> None:
+        text = 'CREATE FUNCTION f() RETURNS text AS $$ return "Zeta Q 4111" $$'
+        out = redact_definition(text, "postgresql", language=language)
+        assert out == "CREATE FUNCTION f() RETURNS text AS $$?$$"
+        assert redact_definition(out, "postgresql", language=language) == out
+
+    def test_a_single_quoted_body_is_masked_whole(self) -> None:
+        text = "CREATE FUNCTION f() RETURNS text AS 'return \"Zeta Q 4111\"' LANGUAGE plperl"
+        assert redact_definition(text, "postgresql") == (
+            "CREATE FUNCTION f() RETURNS text AS '?' LANGUAGE plperl"
+        )
+
+    def test_a_do_block_in_query_text_is_masked_whole(self) -> None:
+        text = 'DO LANGUAGE plperl $$ elog(NOTICE, "Zeta Q 4111"); $$'
+        assert redact_literals(text, "postgresql") == "DO LANGUAGE plperl $$?$$"
+
+    def test_a_pljs_body_is_read_as_javascript(self) -> None:
+        text = _function("pljs", 'var x = 1; return "Zeta Q 4111";')
+        out = redact_definition(text, "postgresql")
+        assert "Zeta" not in out
+        assert "var x = 1; return" in out
+        out = redact_definition(
+            'CREATE FUNCTION f() RETURNS text AS $$ return "Zeta" $$', "postgresql", language="pljs"
+        )
+        assert "Zeta" not in out
+
+    @pytest.mark.passes_on_main  # what must not change
+    @pytest.mark.parametrize("language", ["plpgsql", "sql"])
+    def test_a_sql_or_plpgsql_body_is_read_as_before(self, language: str) -> None:
+        text = _function(language, "BEGIN RETURN (SELECT \"Zeta\" FROM t WHERE a = 'Q'); END;")
+        assert "SELECT \"Zeta\" FROM t WHERE a = '?'" in redact_definition(text, "postgresql")
+
+    @pytest.mark.passes_on_main  # what must not change (review of #2663)
+    @pytest.mark.parametrize(
+        "comment", ["-- the language plainly", "-- language planner", "/* language plperl */"]
+    )
+    def test_a_language_word_in_a_comment_keeps_a_recorded_plpgsql_body(self, comment: str) -> None:
+        # The recorded language decides (review of #2663).
+        body = f"BEGIN {comment}\n RETURN (SELECT \"Zeta\" FROM t WHERE a = 'Q'); END;"
+        out = redact_definition(_function("plpgsql", body), "postgresql", language="plpgsql")
+        assert "SELECT \"Zeta\" FROM t WHERE a = '?'" in out
+
+    @pytest.mark.passes_on_main  # what must not change (review of #2663)
+    @pytest.mark.parametrize(
+        "text",
+        [
+            '/* language plain */ DO $$ BEGIN PERFORM "Zeta"(1); END $$',
+            '-- language plperl\nDO $$ BEGIN PERFORM "Zeta"(1); END $$',
+            'DO $$ BEGIN PERFORM "Zeta"(1); -- language plperl\n END $$',
+        ],
+    )
+    def test_a_language_word_in_a_comment_of_query_text_masks_no_body(self, text: str) -> None:
+        # With no recorded language, only the text's own clause names one.
+        assert 'PERFORM "Zeta"(' in redact_literals(text, "postgresql")
+
+    def test_a_recorded_language_masks_whatever_the_text_names(self) -> None:
+        text = _function("plpgsql", 'my $x = "Zeta Q 4111";')
+        out = redact_definition(text, "postgresql", language="plperl")
+        assert "Zeta" not in out and "$function$?$function$" in out
+
+    @pytest.mark.parametrize(
+        "clause",
+        [
+            "LANGUAGE java",
+            "LANGUAGE javau",
+            "LANGUAGE /* a /* b */ c */ plperl",
+            "LANGUAGE /*" + "x" * 300 + "*/ plperl",
+            'LANGUAGE U&"pl\\0070erl"',
+            "LANGUAGE 'pltcl'",
+        ],
+    )
+    def test_the_language_clause_is_read_for_another_language(self, clause: str) -> None:
+        text = f"CREATE FUNCTION f() RETURNS text {clause} AS $$ return q(Zeta Q 4111) $$"
+        out = redact_literals(text, "postgresql")
+        assert "Zeta" not in out and out.endswith(" AS $$?$$")
+
+    @pytest.mark.parametrize("language", ["java", "JAVAU"])
+    def test_a_recorded_pljava_routine_is_masked_whole(self, language: str) -> None:
+        text = "CREATE FUNCTION f() RETURNS text AS 'org.example.Zeta.f' LANGUAGE java"
+        out = redact_definition(text, "postgresql", language=language)
+        assert out == "CREATE FUNCTION f() RETURNS text AS '?' LANGUAGE java"
+
+
 class TestPlCommentsRegexAndQuotedBodies:
     """A quote in a PL/Python or PL/v8 comment or JavaScript regular expression no longer
     shifts which quotes pair, a single-quoted body is read in its language, and the
