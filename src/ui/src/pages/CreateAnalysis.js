@@ -354,7 +354,8 @@ function TargetDatabasesSection({ formData, setFormData, errors, targetsRef }) {
       },
     });
   };
-  // #724: only the catalog's active engines; a placeholder is never turned on.
+  // #724: only the catalog's active engines; a placeholder is never turned on, and a
+  // preview engine is left off (#1582), so "Select all" is the default no-scope run.
   const handleSelectAll = () => {
     setFormData({ ...formData, targetDatabases: targetEngineSelection(true) });
   };

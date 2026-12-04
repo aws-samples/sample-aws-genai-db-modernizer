@@ -11,7 +11,7 @@ import { createRoot } from 'react-dom/client';
 import en from '../locales/en.json';
 import ApiManager from '../classes/ApiManager';
 import CreateAnalysis from '../pages/CreateAnalysis';
-import { enginesInUseOptions, enginesInUseParam, SELECTABLE_TARGET_ENGINES } from '../utils/targetEngines';
+import { ACTIVE_TARGET_ENGINES, enginesInUseOptions, enginesInUseParam } from '../utils/targetEngines';
 
 jest.mock('react-i18next', () => {
   const strings = jest.requireActual('../locales/en.json');
@@ -170,7 +170,7 @@ test('the offline form offers every active engine and starts with none chosen', 
   expect(field).not.toBeNull();
   expect(field.querySelector('[data-multiselect]').dataset.selected).toBe('');
   const offered = [...field.querySelectorAll('[data-option]')].map((o) => o.dataset.option);
-  expect(offered).toEqual(SELECTABLE_TARGET_ENGINES);
+  expect(offered).toEqual(ACTIVE_TARGET_ENGINES);
   expect(offered).toEqual(expect.arrayContaining(['opensearch', 'elasticache', 'documentdb']));
 });
 
@@ -178,14 +178,15 @@ test('the online form does not ask for it', () => {
   expect(container.querySelector(`[data-field="${label}"]`)).toBeNull();
 });
 
-test('the request param holds the chosen selectable ids in catalog order, each once', () => {
+test('the request param holds the chosen active ids in catalog order, each once', () => {
   const opt = (value) => ({ value });
   expect(enginesInUseParam([])).toEqual([]);
   expect(enginesInUseParam(undefined)).toEqual([]);
   expect(enginesInUseParam([opt('opensearch'), opt('documentdb'), opt('opensearch')])).toEqual(
-    SELECTABLE_TARGET_ENGINES.filter((id) => id === 'documentdb' || id === 'opensearch'),
+    ACTIVE_TARGET_ENGINES.filter((id) => id === 'documentdb' || id === 'opensearch'),
   );
-  // A placeholder, a legacy id or a source engine never reaches the request.
+  // A placeholder, a preview engine (#1582), a legacy id or a source engine never
+  // reaches the request: engines_in_use names databases the application runs today.
   expect(enginesInUseParam([opt('neptune'), opt('aurora'), opt('mysql')])).toEqual([]);
-  expect(enginesInUseOptions().map((o) => o.value)).toEqual(SELECTABLE_TARGET_ENGINES);
+  expect(enginesInUseOptions().map((o) => o.value)).toEqual(ACTIVE_TARGET_ENGINES);
 });

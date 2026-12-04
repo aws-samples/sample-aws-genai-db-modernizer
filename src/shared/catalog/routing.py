@@ -43,7 +43,7 @@ from typing import Literal
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 from src.shared.catalog.access_classes import QUERY_FACTS
-from src.shared.catalog.engines import ACTIVE, CatalogError, Threshold, engine_ids, engines
+from src.shared.catalog.engines import ROUTABLE, CatalogError, Threshold, engine_ids, engines
 from src.shared.catalog.patterns import Capability, patterns
 
 CATALOG_ROOT = Path(__file__).resolve().parents[2] / "catalog"
@@ -180,14 +180,14 @@ def _load[M: BaseModel](path: Path, model: type[M]) -> M:
 
 
 def load_routing_file(path: Path = ROUTING_FILE) -> RoutingFile:
-    """``routing.toml``; each heterogeneous feature favours an active relational engine."""
+    """``routing.toml``; each heterogeneous feature favours a routable relational engine."""
     loaded = _load(path, RoutingFile)
-    relational = engine_ids(status=ACTIVE, role="relational")
+    relational = engine_ids(status=ROUTABLE, role="relational")
     for name, feature in loaded.heterogeneous_features.items():
         if feature.favours not in relational:
             raise CatalogError(
                 f"{path.name}: heterogeneous_features.{name} favours {feature.favours!r}, "
-                "not an active relational engine"
+                "not a relational engine routing can target"
             )
     return loaded
 
@@ -195,7 +195,7 @@ def load_routing_file(path: Path = ROUTING_FILE) -> RoutingFile:
 def load_gates_file(path: Path = GATES_FILE) -> GatesFile:
     """``gates.toml``, checked against the engine and pattern files."""
     loaded = _load(path, GatesFile)
-    known = engine_ids(status=ACTIVE)
+    known = engine_ids(status=ROUTABLE)
     for cap, entry in loaded.capabilities.items():
         if unknown := sorted(set(entry.engines) - known):
             raise CatalogError(
@@ -206,7 +206,7 @@ def load_gates_file(path: Path = GATES_FILE) -> GatesFile:
     for rule in loaded.exclusions:
         if rule.engine not in known:
             raise CatalogError(f"{path.name}: exclusion {rule.rule_id} names {rule.engine!r}")
-    owners = engine_ids(status=ACTIVE, system_of_record=True)
+    owners = engine_ids(status=ROUTABLE, system_of_record=True)
     for waiver in loaded.waivers:
         if waiver.engine not in known:
             raise CatalogError(f"{path.name}: waiver {waiver.rule_id} names {waiver.engine!r}")

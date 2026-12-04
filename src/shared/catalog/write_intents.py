@@ -36,7 +36,7 @@ from pathlib import Path
 
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
-from src.shared.catalog.engines import ACTIVE, CatalogError, Threshold, engine_ids
+from src.shared.catalog.engines import ROUTABLE, CatalogError, Threshold, engine_ids
 
 __all__ = [
     "CARRIED_WRITES_FILE",
@@ -81,11 +81,11 @@ class WriteIntent(BaseModel):
 
     @model_validator(mode="after")
     def _every_owner_engine(self) -> WriteIntent:
-        active = engine_ids(status=ACTIVE)
-        unknown = sorted(set(self.engines) - active)
+        routable = engine_ids(status=ROUTABLE)
+        unknown = sorted(set(self.engines) - routable)
         if unknown:
-            raise ValueError(f"{self.id}: not an active engine: {unknown}")
-        missing = sorted(engine_ids(status=ACTIVE, system_of_record=True) - set(self.engines))
+            raise ValueError(f"{self.id}: not an engine routing can target: {unknown}")
+        missing = sorted(engine_ids(status=ROUTABLE, system_of_record=True) - set(self.engines))
         if missing:
             raise ValueError(f"{self.id}: no approach for the write-owning engines {missing}")
         return self

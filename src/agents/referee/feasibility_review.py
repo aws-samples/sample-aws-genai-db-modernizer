@@ -55,18 +55,19 @@ from src.tools.sql.view_lineage import access_text
 # cache or search engine while writes stay on the primary is the norm this tool
 # recommends, not an infeasibility — it just needs a replication pattern. The role
 # is the engine file's (``src/catalog/engines/<id>.toml``, ADR-031 Decision 8, #921);
-# only an engine routing can target has one here, any other id reads as "other".
+# only an engine routing can target has one here (a preview engine included, since a
+# scoped job routes to it, #1582), any other id reads as "other".
 
 
 def _engine_role(engine: str) -> str:
     for entry in catalog.engines():
-        if entry.id == engine and entry.status in catalog.ACTIVE:
+        if entry.id == engine and entry.status in catalog.ROUTABLE:
             return entry.role
     return "other"
 
 
 def _is_system_of_record(engine: str) -> bool:
-    return engine in catalog.engine_ids(status=catalog.ACTIVE, system_of_record=True)
+    return engine in catalog.engine_ids(status=catalog.ROUTABLE, system_of_record=True)
 
 
 def _replication_recommendation(write_engines: set[str], read_dests: set[str]) -> str:

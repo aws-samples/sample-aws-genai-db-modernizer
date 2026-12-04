@@ -36,7 +36,7 @@ export const ENGINE_PICKER_ORDER = ['dynamodb', 'documentdb', 'opensearch', 'ela
 // Active engines whose role is a cache layer (role = "cache").
 export const CACHE_ENGINE_IDS = ['elasticache'];
 
-// Catalog status per engine id (status): active is a routing target, future a named placeholder (ADR-031 Decision 9), legacy an id only older reports carry.
+// Catalog status per engine id (status): active is a routing target, preview one a customer opts into by naming it in the engine scope (ADR-031 Decision 9 Amendment 23), future a named placeholder, legacy an id only older reports carry.
 export const ENGINE_STATUS = {
   dynamodb: 'active',
   documentdb: 'active',

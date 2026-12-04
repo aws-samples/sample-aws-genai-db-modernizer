@@ -63,10 +63,12 @@ from src.agents.referee.co_dependency import (
 )
 from src.agents.referee.engine_scope import (
     check_in_scope,
+    preview_engines_left_out,
     scope_aurora_choice,
     scope_of,
     unservable_gates,
     unservable_record,
+    without_opted_out_engines,
     without_unservable_groups,
 )
 from src.agents.referee.move_ledger import (
@@ -237,15 +239,24 @@ class AssignmentResolver:
         # when it collapses two competing Aurora engines to one, and the caller's own
         # dict is also handed to ``AssignmentValidator`` afterwards -- it must see every
         # engine it originally analyzed, not this method's internal decision.
-        analysis_outputs = without_placeholder_engines(analysis_outputs)
+        # ADR-031 Decision 9: a placeholder engine is never a candidate, and a preview
+        # engine is one only when the job's engine scope names it (Amendment 23, #1582),
+        # so an analysis output for a preview engine nobody opted into is dropped here,
+        # before any query is scored.
+        opted_out = preview_engines_left_out(scope_of(triage))
+        analysis_outputs = without_opted_out_engines(
+            without_placeholder_engines(analysis_outputs), scope_of(triage)
+        )
 
         queries = collector_output.get("queries", {}).get("query_patterns", [])
         tables = collector_output.get("database_schema", {}).get("tables", [])
         # selected_agents can be a list of strings or dicts with agent_type
         raw_selected = triage.get("selected_agents", [])
-        selected_engines = {
-            a["agent_type"] if isinstance(a, dict) else a for a in raw_selected
-        } - PLACEHOLDER_ENGINES  # ADR-031 Decision 9: never a candidate
+        selected_engines = (
+            {a["agent_type"] if isinstance(a, dict) else a for a in raw_selected}
+            - PLACEHOLDER_ENGINES
+            - opted_out
+        )
         # Computed early (moved up from Step 4b below, #475) so Step 1 can gate
         # a justification-gated signal override by the same source engine the
         # #326 justification floor itself keys off.

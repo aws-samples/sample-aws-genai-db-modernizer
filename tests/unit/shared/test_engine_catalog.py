@@ -156,12 +156,16 @@ class TestEveryKnownEngineHasACatalogFile:
         names = {e.display_name for e in catalog.engines()}
         assert {m.value for m in referee_output.DatabaseService} <= names
 
-    def test_analysis_agents_are_exactly_the_active_engines(self) -> None:
-        assert triage.ANALYSIS_AGENTS == ACTIVE_IDS
-        assert set(local_execution._ENGINES) == ACTIVE_IDS
+    @pytest.mark.passes_on_main  # the two sets are equal until a preview engine ships
+    def test_analysis_agents_are_exactly_the_routable_engines(self) -> None:
+        """Every engine routing can target is dispatchable (#1582): a preview engine is
+        analysed on a job whose scope names it, so its runners exist like any other's."""
+        routable = catalog.engine_ids(status=catalog.ROUTABLE)
+        assert triage.ANALYSIS_AGENTS == routable
+        assert set(local_execution._ENGINES) == routable
         # The pipeline core keys its table by the catalog id, which is also the
         # ``target_database`` it dispatches (#1179).
-        assert set(pipeline_core._ANALYSIS_ENGINES) == ACTIVE_IDS
+        assert set(pipeline_core._ANALYSIS_ENGINES) == routable
         assert all(k == e.target_database for k, e in pipeline_core._ANALYSIS_ENGINES.items())
 
     def test_every_active_engine_has_a_cost_estimator(self) -> None:
@@ -642,7 +646,7 @@ class TestTheRoutingBranchesAreCatalogData:
 
     def test_the_tie_rule_is_never_on_a_non_relational_engine(self, tmp_path: Path) -> None:
         _write(tmp_path, "kv", _top(VALID.format(id="kv", order=1), "exact_tie_preferred = true\n"))
-        with pytest.raises(CatalogError, match="only an active relational engine"):
+        with pytest.raises(CatalogError, match="only a routable relational engine"):
             load_engine_catalog(tmp_path)
 
     def test_a_third_relational_engine_fails_at_load(self, tmp_path: Path) -> None:
@@ -724,5 +728,5 @@ class TestTheHeterogeneousFeatures:
         )
         bad = tmp_path / "routing.toml"
         bad.write_text(text, encoding="utf-8")
-        with pytest.raises(CatalogError, match="not an active relational engine"):
+        with pytest.raises(CatalogError, match="not a relational engine routing can target"):
             load_routing_file(bad)
