@@ -35,8 +35,9 @@ entry's fields (``src/shared/secret_scan_allowlist.py``, #2212).
 The key-value scan runs in two passes, and every result is their union (#2595): main's
 rules as they were (``src/shared/secret_scan_baseline.py``), then this module's rules,
 which read a value whole where main's cut it short (#2247, #2260), YAML block scalars,
-values inside arrays and objects and unclosed quotes (#2263), and SQL quoting in the
-source dialect and dynamic SQL (#2262). A baseline hit is added wherever a hit of this
+values inside arrays and objects and unclosed quotes (#2263), SQL quoting in the
+source dialect and dynamic SQL (#2262, #2630), and the later lines of a value that spans
+lines (#2604). A baseline hit is added wherever a hit of this
 module's rules of the same kind does not already cover it, and ``credential_spans``
 merges main's spans in, so the newer rules can only add masking or findings. The one
 exception is a listed example value (#2212), which is neither found nor masked though
@@ -296,8 +297,20 @@ def _unquoted_end(line: str, m: re.Match[str], end: int, index: _LineIndex) -> t
         if run is None:
             end = _VALUE_PIECE_RE.match(line, end).end()  # type: ignore[union-attr]
             continue
+        doubled_end = -1
         for token in _RUN_TOKEN_RE.finditer(line, run.start(), run.end()):
             text = token.group(0)
+            if token.start() < doubled_end:
+                continue
+            if (
+                text in ("'", '"')
+                and line[token.end() : token.end() + 1] == text
+                and index.string_open(key_start, text, 0)
+            ):
+                # SQL's doubled quote inside the string around the key is a quote in
+                # the value, never its end (``'password=<a>''<b>``, #2658 review).
+                doubled_end = token.end() + 1
+                continue
             if text == "`":
                 if code_span:
                     return token.start(), True
@@ -460,6 +473,22 @@ class _LineIndex:
                 self._readings(), self._open_strings(offset), strict=True
             )
         )
+
+    def string_open_in_some_backslash_reading(self, offset: int, char: str) -> bool:
+        """Whether a level-0 ``char`` string is open before ``offset`` in some reading of
+        a backslash (``_readings``), with and without a one-letter string prefix: where a
+        setting moves that reading, or no dialect is known, the reading that masks more
+        (#2658 review)."""
+        readings = self._readings()
+        states = self._open_strings(offset)
+        for backslash in {reading for reading, _ in readings}:
+            if all(
+                state & _string_bit(char, _reading_level(reading, char, 0))
+                for (reading, _), state in zip(readings, states, strict=True)
+                if reading == backslash
+            ):
+                return True
+        return False
 
     def any_string_open(self, offset: int) -> bool:
         """Whether some string is open before ``offset`` in every reading."""
@@ -1266,19 +1295,149 @@ def _pair_hits(
 
 
 def _multiline_hits(
-    lines: list[str], narrow_key_names: bool = False
+    lines: list[str], narrow_key_names: bool = False, dialect: str = ""
 ) -> dict[int, list[tuple[str, tuple[int, int] | None, str]]]:
     """The values a line-by-line scan cannot see, by line index: a Markdown table
-    column's cells, a YAML block scalar's lines and an array's values under a
-    credential key. A ``None`` span is a value that cannot be placed (the redaction is
-    incomplete)."""
+    column's cells, a YAML block scalar's lines, an array's values under a credential
+    key, and the later lines of a value that spans lines. A ``None`` span is a value
+    that cannot be placed (the redaction is incomplete)."""
     found: dict[int, list[tuple[str, tuple[int, int] | None, str]]] = {
         index: list(hits) for index, hits in _table_hits(lines, narrow_key_names).items()
     }
-    for extra in (_block_scalar_hits(lines), _array_hits(lines)):
+    extras = (
+        _block_scalar_hits(lines),
+        _array_hits(lines),
+        _continued_hits(lines, narrow_key_names, dialect),
+    )
+    for extra in extras:
         for index, hits in extra.items():
             found.setdefault(index, []).extend(hits)
     return found
+
+
+# The characters ``str.splitlines`` ends a line at.
+_LINE_BREAKS = "\n\r\x0b\x0c\x1c\x1d\x1e\x85\u2028\u2029"
+
+
+def _closing_quote(line: str, start: int, quote: str, literal_backslash: bool) -> int:
+    """Where a ``quote`` string open before ``start`` closes on ``line``, or ``-1``: at
+    the first ``quote`` that is not doubled (SQL's ``''``) and, unless the dialect reads
+    a backslash as an ordinary character, has no odd backslash run before it, so the
+    reading that holds more of the value is taken (#2604)."""
+    at = line.find(quote, start)
+    while at != -1:
+        if line[at + 1 : at + 2] == quote:
+            at = line.find(quote, at + 2)
+            continue
+        backslashes = 0
+        while at - backslashes > 0 and line[at - backslashes - 1] == "\\":
+            backslashes += 1
+        if literal_backslash or backslashes % 2 == 0:
+            return at
+        at = line.find(quote, at + 1)
+    return -1
+
+
+def _flow_close(lines: list[str], index: int, start: int) -> tuple[int, int] | None:
+    """Where the YAML flow sequence or mapping that opens at ``start`` on line ``index``
+    closes, on a later line (the line and the offset after its closing bracket), read
+    as ``_flow_span`` reads one line; ``None`` when it never closes."""
+    depth, quote = 0, ""
+    at = start
+    while index < len(lines):
+        line = lines[index]
+        while at < len(line):
+            char = line[at]
+            if quote:
+                if char == "\\" and quote == '"':
+                    at += 2
+                    continue
+                if char == quote:
+                    if quote == "'" and line[at + 1 : at + 2] == "'":
+                        at += 2
+                        continue
+                    quote = ""
+            elif char in "\"'":
+                quote = char
+            elif char in "[{":
+                depth += 1
+            elif char in "]}":
+                depth -= 1
+                if not depth:
+                    return index, at + 1
+            at += 1
+        index, at = index + 1, 0
+    return None
+
+
+def _continued_hits(
+    lines: list[str], narrow_key_names: bool = False, dialect: str = ""
+) -> dict[int, list[tuple[str, tuple[int, int] | None, str]]]:
+    """The later lines of a value that spans lines, by line index (#2604): a value that
+    runs to the end of its line inside a string still open there (a SQL string literal
+    that goes on, ``SET @p = 'password=<a>`` then ``<b>';``, or a quoted value that
+    does not close), or a YAML flow sequence or mapping that does not close on its line
+    (``password: [<a>,`` then ``<b>]``). Each later line is masked up to the quote or
+    bracket that closes the value; when none does, every later line is masked and the
+    value is also counted unplaced, so a CI redaction of it is incomplete. A walk ends
+    where its value closes, and nothing after a walk that reaches the end of the text
+    is read again, so the cost stays linear in the text."""
+    found: dict[int, list[tuple[str, tuple[int, int] | None, str]]] = {}
+    literal = dialect in _LITERAL_BACKSLASH_DIALECTS
+    # Every line break ``splitlines`` reads ends a line here too (#2658 review).
+    lines = [line.rstrip(_LINE_BREAKS) for line in lines]
+    resume = 0
+    for index, line in enumerate(lines):
+        if index + 1 >= len(lines) or index < resume:
+            continue
+        if _KEY_WORD_RE.search(line) is None or not any(c in line for c in "\"'[{"):
+            continue
+        for pair in _pairs(line, narrow_key_names, dialect):
+            if pair.span[1] != len(line):
+                continue
+            close = _value_close(lines, index, pair.span[0], literal)
+            if close is None:
+                continue
+            kind, key = pair.kind, pair.key
+            end_line, end_at = close
+            last = len(lines) - 1 if end_line < 0 else end_line
+            for at in range(index + 1, last + 1):
+                stop = end_at if at == end_line else len(lines[at])
+                begin = len(lines[at]) - len(lines[at].lstrip())
+                if stop > begin:
+                    found.setdefault(at, []).append((kind, (begin, stop), key))
+            if end_line < 0:
+                found.setdefault(last, []).append((kind, None, key))
+                return found
+            resume = max(resume, end_line)
+    return found
+
+
+def _value_close(lines: list[str], index: int, start: int, literal: bool) -> tuple[int, int] | None:
+    """Where a value that starts at ``start`` and runs to the end of line ``index``
+    closes on a later line, as ``(line, offset)`` (``(-1, 0)``: it never closes), or
+    ``None`` when it ends with its line: no flow collection and no raw string open
+    where the value starts is still open at the end of the line."""
+    line = lines[index]
+    if line[start : start + 1] in ("[", "{"):
+        span, closed = _flow_span(line, start)
+        if not closed and span[1] == len(line):
+            flow = _flow_close(lines, index, start)
+            return (-1, 0) if flow is None else (flow[0], flow[1])
+    state = _LineIndex(line, literal)
+    for quote in ("'", '"'):
+        # Open where the value starts (its own opening quote, or a string around the
+        # key) and still open at the end of the line: a quote inside an unquoted value
+        # (``DB_PASSWORD=<a>:"<b>``) opens no string the value runs in.
+        if state.string_open_in_some_backslash_reading(
+            start, quote
+        ) and state.string_open_in_some_backslash_reading(len(line), quote):
+            for at in range(index + 1, len(lines)):
+                close = _closing_quote(lines[at], 0, quote, literal)
+                if close != -1:
+                    return at, close
+            return -1, 0
+    return None
 
 
 def _table_hits(
@@ -1460,7 +1619,7 @@ def _scan_lines(
 ):
     lines = text.splitlines(keepends=True)
     bodies = [line.rstrip("\r\n") for line in lines]
-    tables = _multiline_hits(bodies, narrow_key_names)
+    tables = _multiline_hits(bodies, narrow_key_names, dialect)
     # Main's Markdown column rule too, so the union holds for tables as well (#2595).
     for index, entries in _baseline._table_hits(bodies, narrow_key_names).items():
         rules = [(kind, span) for kind, span, _ in tables.get(index, [])]

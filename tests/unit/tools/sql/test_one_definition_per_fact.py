@@ -89,6 +89,10 @@ OTHER_SQL_MODULES: dict[str, str] = {
         "main's copy of the credential scan's rules, the first pass of its union (#2595), "
         "with the same column-note allow rule as src/shared/secret_scan.py"
     ),
+    "src/shared/secret_scan_redact_baseline.py": (
+        "main's credential scan, the credential spans the pinned redaction baseline reads "
+        "(#2658), with the same column-note allow rule as src/shared/secret_scan.py"
+    ),
     "src/agents/collector/mysql_collector.py": (
         "the collector's time-range field, before any fact is read; its has_text_search is the "
         "text_search fact the live reader sets (#929)"

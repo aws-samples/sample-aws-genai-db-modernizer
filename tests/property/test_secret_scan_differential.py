@@ -230,6 +230,9 @@ _A, _B = "Ab1Cd2" + "x9", "Ef3Gh4" + "y8"  # pragma: allowlist secret
 # #2630: a doubled quote followed by ``.`` and a word inside a nested value.
 @example(("EXEC('ALTER LOGIN sa WITH PASSWORD=''" + _A + "''." + _B + "''')", (_A, _B)))
 @example(("SET @sql = 'ALTER LOGIN sa WITH PASSWORD=''" + _A + "''" + _B + "''';", (_A, _B)))
+# #2604: a SQL string literal and a YAML flow sequence that go on past their line.
+@example(("SET @p = 'password=" + _A + "\n" + _B + "';", (_A, _B)))
+@example(("password: [" + _A + ",\n  " + _B + "]", (_A, _B)))
 def test_the_scan_never_masks_or_finds_less_than_main(case: tuple[str, tuple[str, ...]]) -> None:
     text, parts = case
     _check(text, parts)

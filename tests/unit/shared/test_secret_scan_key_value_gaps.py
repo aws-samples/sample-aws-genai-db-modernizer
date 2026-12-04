@@ -187,8 +187,12 @@ def test_a_value_whose_opening_quote_never_closes_is_a_finding(line: str) -> Non
     assert secret_kinds(text) == {"password value"}
     assert _redact(text).text == line.format(v=_MARK)
     assert scrub_comment(text) == line.format(v="?")
-    # At the end of a line inside a text, too.
-    assert _redact(text + "\nuser: app\n").text == line.format(v=_MARK) + "\nuser: app\n"
+    # Inside a text, a quote no later line closes holds the rest of the text (#2604):
+    # every later line is masked, and the CI redaction is incomplete.
+    rest = _redact(text + "\nuser: " + _VALUE[::-1] + "\n")
+    assert rest.text.startswith(line.format(v=_MARK)) and _VALUE[::-1] not in rest.text
+    assert not rest.complete
+    assert _VALUE[::-1] not in scrub_comment(text + "\nuser: " + _VALUE[::-1] + "\n")
 
 
 @pytest.mark.passes_on_main  # main finds no value in an empty quote either

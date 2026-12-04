@@ -447,6 +447,11 @@ NUMERIC_CONSTANTS: dict[str, tuple[frozenset[str], str]] = {
         "main's copy of the credential scan's rules, the first pass of its union (#2595): "
         "the same prose-word threshold as src/shared/secret_scan.py",
     ),
+    "src/shared/secret_scan_redact_baseline.py": (
+        frozenset({"_MAX_WORD_LENGTH", "_MIN_PASSPHRASE_WORDS"}),
+        "main's credential scan, read by the pinned redaction baseline (#2658): the same "
+        "prose-word and passphrase thresholds as src/shared/secret_scan.py",
+    ),
     "src/shared/design_text.py": (
         frozenset({"ONCE_MIN_WORDS"}),
         "a prose length, not a routing rule: the words a design sentence needs to be "

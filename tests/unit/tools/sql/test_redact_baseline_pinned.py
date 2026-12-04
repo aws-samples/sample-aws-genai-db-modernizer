@@ -9,11 +9,13 @@ mask, so the result never shows a character main's redaction masks: the maintain
 decision on #2539 (https://github.com/aws-samples/sample-aws-genai-db-modernizer/pull/2539#issuecomment-7144208291).
 The differential test compares the public redaction against it, so an edit to it would
 move the reference and still pass: this test pins its content, and what it reads through:
-the whole of ``src/shared/sql_spans.py`` (the string and comment grammar) and
-``src/shared/sql_comments.py``, and the source of each other function it imports from
-the repository (``credential_spans``, ``token_format_spans``, ``statement_query_type``,
-``detect_source_engine``, ``attach_routine_sources``). Those functions' own callees are
-not pinned.
+the whole of ``src/shared/sql_spans.py`` (the string and comment grammar),
+``src/shared/sql_comments.py`` and ``src/shared/secret_scan_redact_baseline.py`` (main's
+credential scan, the ``credential_spans`` and ``token_format_spans`` it reads, #2658), and
+the source of each other function it imports from the repository
+(``statement_query_type``, ``detect_source_engine``, ``attach_routine_sources``). Those
+functions' own callees are not pinned. The live ``credential_spans`` and
+``token_format_spans`` stay pinned by source too.
 """
 
 from __future__ import annotations
@@ -42,7 +44,7 @@ _MODULES = {
 
 _REPO = Path(__file__).resolve().parents[4]
 _BASELINE = _REPO / "src" / "tools" / "sql" / "redact_baseline.py"
-_PINNED = "d5fda667042db264c3e7904e4f9f2f12a3bbffc79c8dfb53e6bc2a908a22f037"
+_PINNED = "fee076d7f71943caf79bcdaeec49c544108b0af8e6bc625e4ba0dd4b36c9cc1a"
 
 
 def test_the_baseline_is_pinned_to_mains_redaction() -> None:
@@ -60,6 +62,11 @@ def test_the_baseline_is_pinned_to_mains_redaction() -> None:
 _PINNED_MODULES = {
     "src.shared.sql_spans": "364bede4221925e036c58f0741749aee10cbb849e76b77c2b83e18b443a6ef5b",
     "src.shared.sql_comments": "aabb495c756d874e1cdb7b3d3b107daeea02409edad619b333c9837b9cbaf90e",
+    # Main's credential scan at dbb5f3f32, which the baseline reads its credential spans
+    # from (#2658), so the newer rules in src/shared/secret_scan.py never move it.
+    "src.shared.secret_scan_redact_baseline": (
+        "c7d0fedfc527d3de926053f40ca3fd6cb68abc1c6c68a06894ec7e72e4a7388b"
+    ),
 }
 # Each other function the baseline imports from the repository, by its source's sha256.
 _PINNED_FUNCTIONS = {
@@ -139,3 +146,14 @@ def test_the_data_the_baseline_reads_is_pinned() -> None:
         module, attribute = name.split(":")
         value = getattr(_MODULES[module], attribute)
         assert value == pinned, _MESSAGE.format(name=name, digest=repr(value))
+
+
+def test_the_baseline_reads_mains_credential_spans_not_the_live_ones() -> None:
+    """#2658 review: the live scan masks the later lines of a value that spans lines
+    (#2604); main's redaction, the baseline, still keeps them, as main does."""
+    from src.tools.sql import redact, redact_baseline
+
+    a, b = "Ab1" + "Cd2" + "x9", "Ef3" + "Gh4" + "y8"  # pragma: allowlist secret
+    text = "SET @p = 'password=" + a + "\n" + b + "';"
+    assert redact_baseline.scrub_comment(text) == "SET @p = 'password=?\n" + b + "';"
+    assert b not in redact.scrub_comment(text)

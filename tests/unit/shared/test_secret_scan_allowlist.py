@@ -332,13 +332,16 @@ def test_the_shapes_that_lose_mains_mask_lose_only_the_listed_value(
     """Pinned so they cannot widen: a credential name on an earlier line, a credential
     pair before the field on the same line, and a quoted password that ``splitlines``
     breaks at ``\\x0b`` or U+2028. The field right before the value is ``content_hash``,
-    so the value is skipped; what main masks besides it stays masked and found."""
+    so the value is skipped; what main masks besides it stays masked and found. In the
+    quoted password the listed value is inside the password's string, which goes on
+    past the line break, so it is masked as part of that value (#2604)."""
     text = template % listed
     at = text.index(listed)
     lost = _positions(baseline.credential_spans(text)) - _positions(
         secret_scan.credential_spans(text)
     )
-    assert lost == set(range(at, at + len(listed)))
+    inside_a_quoted_password = template.startswith('password="')
+    assert lost == (set() if inside_a_quoted_password else set(range(at, at + len(listed))))
     base = {f for f in baseline.secret_findings(text) if not f.startswith("bare secret key")}
     assert base <= set(secret_scan.secret_findings(text))
     assert not _bare(text)

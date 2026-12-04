@@ -553,6 +553,11 @@ NOT_CORPUS_MODULES: dict[str, str] = {
         "main's copy of the credential scan's rules, the first pass of its union (#2595); "
         "the same column-note allow rule as src/shared/secret_scan.py, no workload query"
     ),
+    "src/shared/secret_scan_redact_baseline.py": (
+        "main's credential scan, the credential spans the pinned redaction baseline reads "
+        "(#2658); the same column-note allow rule as src/shared/secret_scan.py, no workload "
+        "query"
+    ),
     "src/tools/database/ddl_parser.py": "reads DDL, not a workload query",
     "src/tools/schema/aurora_common/sql_safety.py": "checks generated DDL, not a workload query",
     "src/agents/schema_design/dynamodb_key_reconcile.py": (
