@@ -649,6 +649,10 @@ for _fn in (
     "_number_edits",
 ):
     NOT_OTHER_SQL_HEURISTICS[f"{_REDACT}:{_fn}"] = "a step of redact_literals, registered"
+NOT_OTHER_SQL_HEURISTICS[f"{_REDACT}:_opaque_language"] = (
+    "a step of redact_literals and redact_definition (whether a routine language's bodies "
+    "are masked whole, #2638), registered"
+)
 for _fn in ("_pl_language", "_pl_string_end"):
     NOT_OTHER_SQL_HEURISTICS[f"{_REDACT}:{_fn}"] = (
         "a step of redact_definition (a PL/Python or PL/v8 body's strings, #2540), registered"
