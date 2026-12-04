@@ -43,9 +43,12 @@
 #                            has the same rubric_version, and the judge step then fails
 #                            on a 2-point drop in one criterion or 1 point in two.
 #   E2E_LLM_JOB_BUDGET     - seconds, from this script's start, by which the report and
-#                            UI test steps must end (#1593). Default: 4800 (80 minutes),
-#                            which leaves the results step and the artifact upload time
-#                            inside the mirror's 90-minute job limit. A test step still
+#                            UI test steps must end (#1593). Default per fixture
+#                            (e2e_llm_default_job_budget in ci/lib.sh, #2378): 4800
+#                            (80 minutes) for wordpress, which keeps its job inside 90
+#                            minutes as before, and 6600 (110 minutes) for discourse.
+#                            Both leave the results step and the artifact upload time
+#                            inside the mirror's 2-hour job limit. A test step still
 #                            running at the deadline is stopped and recorded as failed
 #                            (124); one that would start after it is skipped (124).
 #   E2E_LLM_DRY_RUN        - "1" skips the claude call entirely (see below).
@@ -133,7 +136,7 @@ DRY_RUN="${E2E_LLM_DRY_RUN:-0}"
 PHASE="setup"
 CLAUDE_STARTED=0
 # The deadline run_before_deadline (ci/lib.sh) holds the test steps to.
-export E2E_LLM_DEADLINE_TS=$(($(date +%s) + ${E2E_LLM_JOB_BUDGET:-4800}))
+export E2E_LLM_DEADLINE_TS=$(($(date +%s) + ${E2E_LLM_JOB_BUDGET:-$(e2e_llm_default_job_budget "$FIXTURE")}))
 on_exit() {
   local rc=$?
   # The fallback results.json first, so collect-job can mark a scan finding in it.

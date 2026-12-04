@@ -92,6 +92,18 @@ _run_with_limit() {
   return "$rc"
 }
 
+# The default E2E_LLM_JOB_BUDGET, in seconds, for fixture $1 (#2378): 4800 (80 minutes)
+# for wordpress, which keeps its job inside 90 minutes as before, and 6600 (110 minutes)
+# for discourse, whose refreshed sample needs about 42 minutes for the model run and
+# about 45 for the report tests. Both leave the results step and the artifact upload
+# inside the mirror's 2-hour e2e-llm job limit.
+e2e_llm_default_job_budget() {
+  case "${1:-}" in
+    discourse) echo 6600 ;;
+    *) echo 4800 ;;
+  esac
+}
+
 # Run a command that must end by the epoch second in $E2E_LLM_DEADLINE_TS (#1593):
 # skipped with 124 when the deadline has passed, stopped (with its descendants) and
 # 124 when it would outlast it, else its own status. ci/e2e-llm.sh sets the deadline
