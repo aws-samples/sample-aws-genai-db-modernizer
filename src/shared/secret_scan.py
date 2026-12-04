@@ -21,8 +21,9 @@ one is a finding (the collector's routine bodies, #1933). The CI scans of model-
 text (``ci/llm/private_scan.py``: the e2e-llm upload, the replay fixtures) pass
 ``narrow_key_names=True`` (#2179): an unquoted value after a ``token`` or ``api_key``
 name with ``key:`` or in a Markdown table then counts only when it looks like a secret
-(``_looks_like_secret``: a known token format, a piece that is no word, or three or
-more joined words outside the operation vocabulary, #2182), so design prose ("Validate
+(``_looks_like_secret``: a known token format, a piece that is no word, three or
+more joined words outside the operation vocabulary, #2182, or long made-up
+pronounceable words, #2634), so design prose ("Validate
 a token: GetItem ...") is no finding. Every other key name (password, secret,
 ``secret_key``, ``private_key``, ``access_key`` ...), quoted values, ``key=value``
 assignments and JSON keys stay strict.
@@ -1001,14 +1002,15 @@ def _word_shaped(piece: str) -> bool:
 def _looks_like_secret(value: str) -> bool:
     """A known token format, a value with any piece (split at whitespace and word
     punctuation) that is not word-shaped (``_word_shaped``): a digit, a symbol or a
-    random run of letters, or a run of joined words that reads as a passphrase
-    (``_joined_words_secret``, #2182). Prose made only of words and identifiers
+    random run of letters, a run of joined words that reads as a passphrase
+    (``_joined_words_secret``, #2182), or a run of long made-up words
+    (``_made_up_secret``, #2634). Prose made only of words and identifiers
     (``GetItem``, ``token_hash``, ``GetItem(token_hash)``) is not one."""
     if _TOKEN_FORMAT_RE.match(value):
         return True
     if any(not _word_shaped(piece) for piece in _PIECE_SEPARATOR_RE.split(value) if piece):
         return True
-    return any(_joined_words_secret(run) for run in value.split())
+    return any(_joined_words_secret(run) or _made_up_secret(run) for run in value.split())
 
 
 # A word of a piece: an acronym (``HTTP``, ``DB``) or a CamelCase hump (``Get``, ``item``).
@@ -1042,17 +1044,54 @@ def _prose_word(word: str) -> bool:
     return word in _PROSE_WORDS or (word.endswith("s") and word[:-1] in _PROSE_WORDS)
 
 
-def _joined_words_secret(run: str) -> bool:
-    """A whitespace-free run of three or more words, joined at word punctuation or
-    CamelCase humps (``correct-horse-battery-staple``, ``BorelaTimuvoKasep``), with a
-    word outside ``_PROSE_WORDS``: a passphrase-style secret (#2182)."""
-    words = [
+def _run_words(run: str) -> list[str]:
+    """The words of a whitespace-free run, split at word punctuation and CamelCase
+    humps."""
+    return [
         word
         for piece in _PIECE_SEPARATOR_RE.split(run)
         if piece
         for word in _WORD_UNIT_RE.findall(piece)
     ]
+
+
+def _joined_words_secret(run: str) -> bool:
+    """A whitespace-free run of three or more words, joined at word punctuation or
+    CamelCase humps (``correct-horse-battery-staple``, ``BorelaTimuvoKasep``), with a
+    word outside ``_PROSE_WORDS``: a passphrase-style secret (#2182)."""
+    words = _run_words(run)
     return len(words) >= _MIN_PASSPHRASE_WORDS and not all(_prose_word(w) for w in words)
+
+
+# A syllable-built word: consonant-vowel syllables only, after an optional vowel and
+# before an optional consonant (``borelatimuka``), the shape of a made-up pronounceable
+# word. Few real words of ten or more letters are one: about 3% of the ten-letter words
+# of a 235,000-word English word list, 1% at twelve letters and 0.3% at fourteen (#2634).
+_SYLLABLE_WORD_RE = re.compile(r"[aeiou]?(?:[b-df-hj-np-tv-z][aeiou])+[b-df-hj-np-tv-z]?")
+# The shortest syllable-built word outside the vocabulary that counts as made up.
+_MIN_MADE_UP_WORD = 10
+# The made-up letters a run needs to be a secret: at about three bits a letter for
+# random consonant-vowel syllables, 14 letters hold about 43 bits (#2634).
+_MIN_MADE_UP_LETTERS = 14
+
+
+def _made_up_secret(run: str) -> bool:
+    """A whitespace-free run whose made-up words (syllable-built, ``_MIN_MADE_UP_WORD``
+    letters or more, outside ``_PROSE_WORDS``) hold ``_MIN_MADE_UP_LETTERS`` letters or
+    more: two long humps (``Borelatimuka`` + ``Sepinofodaru``), a pair joined by ``-``,
+    or one long lower-case word (#2634). Two short humps (``BorelaTimuvo``, about 37
+    bits) and English words that happen to alternate consonants and vowels
+    (``regenerated``, ``DatabaseMetadata``) stay prose."""
+    letters = 0
+    for word in _run_words(run):
+        lower = word.lower()
+        if (
+            len(lower) >= _MIN_MADE_UP_WORD
+            and _SYLLABLE_WORD_RE.fullmatch(lower) is not None
+            and not _prose_word(lower)
+        ):
+            letters += len(lower)
+    return letters >= _MIN_MADE_UP_LETTERS
 
 
 def _narrowable(m: re.Match[str]) -> bool:

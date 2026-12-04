@@ -1026,6 +1026,10 @@ _JOINED_WORD_SHAPES = {
     "api-key-table-cell": lambda n: "| api_key | " + "_".join(["read", "Write"] * (n // 2)) + " |",
     "dot-joined-other-words": lambda n: "api_key: " + ".".join(["kasep", "Nifo"] * (n // 2)),
     "caps-runs-then-a-lower-case-letter": lambda n: "token: " + "-".join(["TTL"] * n) + "a",
+    # #2634: the made-up word check reads each word once.
+    "spaced-made-up-pairs": lambda n: "| api_key | "
+    + " ".join(["Borela" + "Timuvo"] * (n // 2))
+    + " |",
 }
 
 
@@ -1041,6 +1045,111 @@ def test_the_joined_words_rule_is_linear_in_the_number_of_words(make) -> None:  
         lambda text: private_scan.secret_findings(text, narrow_key_names=True),
         sizes=(2_000, 16_000),
     )
+
+
+def _syllables(rng: random.Random, count: int) -> str:
+    """``count`` random consonant-vowel syllables, lower case: a made-up word."""
+    consonants, vowels = "bdfgklmnprstvz", "aeiou"
+    return "".join(rng.choice(consonants) + rng.choice(vowels) for _ in range(count))
+
+
+# #2634: the word-built values the narrowed scan read as prose. Each is built from
+# seeded random syllables at run time, so no scanner reads a literal.
+_MADE_UP_SHAPES = {
+    # Two humps of five or six syllables (about 70 bits).
+    "two-humps": lambda rng: _syllables(rng, rng.choice((5, 6))).capitalize()
+    + _syllables(rng, rng.choice((5, 6))).capitalize(),
+    # Two words of five to seven syllables joined by ``-``.
+    "dash-joined-pair": lambda rng: _syllables(rng, rng.choice((5, 6, 7)))
+    + "-"
+    + _syllables(rng, rng.choice((5, 6, 7))),
+    # One lower-case word of 14 letters.
+    "single-word": lambda rng: _syllables(rng, 7),
+    # Two lower-case words run together, 14 letters.
+    "run-together": lambda rng: _syllables(rng, 3) + _syllables(rng, 4),
+}
+
+
+@pytest.mark.parametrize("shape", list(_MADE_UP_SHAPES))
+def test_a_made_up_pronounceable_value_is_found_in_every_narrowed_form(shape: str) -> None:
+    """#2634: every one of 2,000 seeded values of each shape is a finding, spread over
+    every narrowed form, and none of it reaches the upload."""
+    from src.shared import secret_scan
+
+    rng = random.Random(2634)
+    make = _MADE_UP_SHAPES[shape]
+    values = [make(rng) for _ in range(2000)]
+    missed = []
+    with secret_scan.scan_session():
+        for i, value in enumerate(values):
+            form = _NARROWED_FORMS[i % len(_NARROWED_FORMS)]
+            text = form.format(v=value)
+            kinds, uploaded = _upload(text)
+            if not {"token value", "api key value"} & set(kinds) or (
+                uploaded is not None and value in uploaded
+            ):
+                missed.append(text)
+    assert missed == [], (len(missed), missed[:5])
+
+
+# Prose main reads as prose too: what must not change.
+_PROSE_ON_MAIN = pytest.mark.passes_on_main
+
+
+@pytest.mark.parametrize(
+    ("value", "secret"),
+    [
+        ("Borelatimuka" + "Sepinofodaru", True),
+        ("borelatimuka" + "-" + "sepinofodaru", True),
+        ("borelatimukasep", True),
+        pytest.param("Borela" + "Timuvo", False, marks=_PROSE_ON_MAIN),
+        pytest.param("regenerated", False, marks=_PROSE_ON_MAIN),
+        pytest.param("hexadecimal", False, marks=_PROSE_ON_MAIN),
+        pytest.param("parameterized", False, marks=_PROSE_ON_MAIN),
+        pytest.param("canonicalize", False, marks=_PROSE_ON_MAIN),
+        pytest.param("DatabaseMetadata", False, marks=_PROSE_ON_MAIN),
+        pytest.param("original_filename", False, marks=_PROSE_ON_MAIN),
+        pytest.param("ValidatorPipeline", False, marks=_PROSE_ON_MAIN),
+        pytest.param("TokenRegenerated", False, marks=_PROSE_ON_MAIN),
+        # Known limits, #2656: real words run together, and a passphrase with spaces.
+        pytest.param("".join(_PASSPHRASE_WORDS[:2]), False, marks=_PROSE_ON_MAIN),
+        pytest.param(" ".join(_PASSPHRASE_WORDS), False, marks=_PROSE_ON_MAIN),
+    ],
+    ids=[
+        "two-long-humps",
+        "dash-joined-long-words",
+        "one-long-word",
+        "two-short-humps",
+        "long-english-word",
+        "long-english-word-2",
+        "english-word-of-13",
+        "english-word-of-12",
+        "english-identifier",
+        "english-snake-case",
+        "english-camel-case",
+        "word-and-long-english-word",
+        "real-words-run-together",
+        "spaced-passphrase",
+    ],
+)
+def test_made_up_words_count_only_when_long_enough_to_be_a_credential(
+    value: str, secret: bool
+) -> None:
+    """#2634: a syllable-built word of ten or more letters outside the vocabulary is a
+    made-up word, and a run whose made-up words hold 14 or more letters (about 43 bits
+    of random syllables) is a secret. Two six-letter humps (about 37 bits) stay prose,
+    and so do English words and identifiers that happen to alternate consonants and
+    vowels, each under ten letters or alone under 14."""
+    from src.shared import secret_scan
+
+    assert secret_scan._looks_like_secret(value) is secret
+    for form in ("token: {v}", "| api_key | {v} |"):
+        text = form.format(v=value)
+        kinds, uploaded = _upload(text)
+        if secret:
+            assert {"token value", "api key value"} & set(kinds), (text, kinds)
+        else:
+            assert (kinds, uploaded) == ([], text)
 
 
 @pytest.mark.passes_on_main  # main flagged them; the PR's first cut did not
