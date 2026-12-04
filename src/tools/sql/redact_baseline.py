@@ -114,7 +114,7 @@ from threading import Lock
 from typing import Any
 
 from src.contracts import collector_output as _collector_output
-from src.shared.secret_scan import credential_spans, token_format_spans
+from src.shared.secret_scan_redact_baseline import credential_spans, token_format_spans
 from src.shared.sql_comments import block_comments_nest
 from src.shared.sql_spans import (
     Grammar,
