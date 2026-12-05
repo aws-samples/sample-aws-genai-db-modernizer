@@ -125,6 +125,42 @@ class TestPerDialect:
         assert refs.parsed_by == "sqlglot"
         assert [t.written for t in refs.tables] == ["group_users"]
 
+    @pytest.mark.parametrize(
+        "sql",
+        [
+            # The Discourse sample's screened-IP lookup (#2378).
+            'SELECT "screened_ip_addresses".* FROM "screened_ip_addresses" '
+            "WHERE ($1 <<= ip_address) ORDER BY masklen(ip_address) DESC LIMIT $2",
+            "SELECT * FROM screened_ip_addresses WHERE ip_address >>= $1",
+            "SELECT * FROM screened_ip_addresses WHERE ip_address<<=$1::inet",
+        ],
+    )
+    def test_postgresql_inet_containment_operators_parse(self, sql):
+        refs = table_references(sql, "postgresql")
+        assert refs.parsed_by == "sqlglot", refs.fallback_reason
+        assert [t.written for t in refs.tables] == ["screened_ip_addresses"]
+
+    def test_inet_operator_text_in_a_quoted_name_is_left_as_written(self):
+        sql = 'SELECT "a<<=b" FROM t -- a >>= b\nWHERE "c>>=d" <<= $1'
+        facts = sql_facts(sql, "postgresql")
+        assert facts.parsed_by == "sqlglot"
+        assert {c.name for c in facts.columns} == {"a<<=b", "c>>=d"}
+
+    @pytest.mark.parametrize(
+        "quoted",
+        ["'a <<= b'", "E'a >>= b\\''", "$$a <<= b$$", "$q$a >>= b$q$", "'x' /* a <<= b */"],
+    )
+    def test_inet_operator_text_in_a_literal_or_dollar_quote_is_left_as_written(self, quoted):
+        # The facade's bridge reads only the operators outside literals, dollar quotes
+        # and comments: the text inside reaches sqlglot as written.
+        from src.tools.sql.facade import _PG_INET_CONTAINMENT_RE, _sub_outside_quotes
+
+        sql = f"SELECT * FROM t WHERE note = {quoted} AND ip <<= $1"
+        bridged = _sub_outside_quotes(_PG_INET_CONTAINMENT_RE, r"\1 ", sql, "postgresql")
+        # Only the operator outside is read (as ``<<`` and a space).
+        assert bridged == f"SELECT * FROM t WHERE note = {quoted} AND ip <<  $1"
+        assert sql_facts(sql, "postgresql").parsed_by == "sqlglot"
+
     def test_postgresql_delete_using_and_comma_joins(self):
         sql = "DELETE FROM bookmarks b USING topics t, posts p WHERE b.id = p.id AND t.id = p.tid"
         assert _names(sql, "postgresql") == ["bookmarks", "topics", "posts"]
