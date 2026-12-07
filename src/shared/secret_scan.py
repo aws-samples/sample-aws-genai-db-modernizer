@@ -37,8 +37,9 @@ The key-value scan runs in two passes, and every result is their union (#2595): 
 rules as they were (``src/shared/secret_scan_baseline.py``), then this module's rules,
 which read a value whole where main's cut it short (#2247, #2260), YAML block scalars,
 values inside arrays and objects and unclosed quotes (#2263), SQL quoting in the
-source dialect and dynamic SQL (#2262, #2630), and the later lines of a value that spans
-lines (#2604). A baseline hit is added wherever a hit of this
+source dialect and dynamic SQL (#2262, #2630), the later lines of a value that spans
+lines (#2604), and a YAML plain value continued on a more indented line (#2661). A
+baseline hit is added wherever a hit of this
 module's rules of the same kind does not already cover it, and ``credential_spans``
 merges main's spans in, so the newer rules can only add masking or findings. The one
 exception is a listed example value (#2212), which is neither found nor masked though
@@ -1351,6 +1352,8 @@ def _multiline_hits(
     for extra in extras:
         for index, hits in extra.items():
             found.setdefault(index, []).extend(hits)
+    for index, hits in _plain_continued_hits(lines, narrow_key_names, dialect).items():
+        found.setdefault(index, []).extend(hits)
     return found
 
 
@@ -1477,6 +1480,66 @@ def _value_close(lines: list[str], index: int, start: int, literal: bool) -> tup
                     return at, close
             return -1, 0
     return None
+
+
+# A YAML key at the start of its line: the indentation and sequence dashes before it,
+# then Markdown bold, a code span or a quote; and between the key and its plain value.
+_YAML_INDENT_RE = re.compile(r"[ \t]*(?:-[ \t]+)*")
+_YAML_KEY_LEAD_RE = re.compile(r"(?:\*\*|`)?[\"']?")
+_YAML_KEY_SEP_RE = re.compile(r"[\"']?(?:\*\*|`)?[ \t]*:[ \t]+")
+# The first character of a value that is no YAML plain scalar: a quoted value, a flow
+# collection, a block scalar (each read by its own pass).
+_NOT_PLAIN = frozenset("\"'[{|>")
+
+
+def _plain_continued_hits(
+    lines: list[str], narrow_key_names: bool = False, dialect: str = ""
+) -> dict[int, list[tuple[str, tuple[int, int] | None, str]]]:
+    """The later lines of a YAML plain value under a credential key, by line index
+    (#2661): ``password: <a>`` then ``  <b>`` is one value, ``<a> <b>``. A key first on
+    its line (after its indentation and any sequence dashes) whose plain value runs to
+    the end of the line goes on over each later line indented more than the key, blank
+    lines included, up to the first line that is not; each such line is masked whole,
+    unless it is a placeholder. A line walked as part of a value starts no walk, so the
+    cost stays linear in the text."""
+    found: dict[int, list[tuple[str, tuple[int, int] | None, str]]] = {}
+    lines = [line.rstrip(_LINE_BREAKS) for line in lines]
+    resume = 0
+    for index, line in enumerate(lines):
+        if index < resume or index + 1 >= len(lines):
+            continue
+        following = lines[index + 1]
+        if following[:1] not in (" ", "\t", "") or ":" not in line:
+            continue
+        if _KEY_WORD_RE.search(line) is None:
+            continue
+        column = _YAML_INDENT_RE.match(line).end()  # type: ignore[union-attr]
+        key_at = _YAML_KEY_LEAD_RE.match(line, column).end()  # type: ignore[union-attr]
+        end = len(line.rstrip())
+        for pair in _pairs(line, narrow_key_names, dialect):
+            start = pair.span[0]
+            if pair.span[1] != end or line[start : start + 1] in _NOT_PLAIN:
+                continue
+            key_end = key_at + len(pair.key)
+            if line[key_at:key_end] != pair.key:
+                continue
+            if _YAML_KEY_SEP_RE.fullmatch(line, key_end, start) is None:
+                continue
+            last = index
+            for at in range(index + 1, len(lines)):
+                content = lines[at]
+                begin = len(content) - len(content.lstrip())
+                if begin == len(content):
+                    continue
+                if begin <= column:
+                    break
+                last = at
+                stop = len(content.rstrip())
+                if not _allowed_value(content[begin:stop]):
+                    found.setdefault(at, []).append((pair.kind, (begin, stop), pair.key))
+            resume = last + 1
+            break
+    return found
 
 
 def _table_hits(

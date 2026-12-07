@@ -234,6 +234,8 @@ _A, _B = "Ab1Cd2" + "x9", "Ef3Gh4" + "y8"  # pragma: allowlist secret
 # #2604: a SQL string literal and a YAML flow sequence that go on past their line.
 @example(("SET @p = 'password=" + _A + "\n" + _B + "';", (_A, _B)))
 @example(("password: [" + _A + ",\n  " + _B + "]", (_A, _B)))
+# #2661: a YAML plain value continued on a more indented line.
+@example(("password: " + _A + "\n  " + _B + "\nuser: app", (_A, _B)))
 # #2634: a made-up pronounceable value after a token name.
 @example(("token: Borelatimuka" + "Sepinofodaru", ("Borelatimuka", "Sepinofodaru")))
 @example(("| api_key | borelatimukasep |", ("borelatimukasep",)))
