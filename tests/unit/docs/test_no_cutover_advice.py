@@ -54,25 +54,10 @@ from tests.unit.report.test_cutover_responsibility import REPORTS
 REPO = Path(__file__).resolve().parents[3]
 
 # Words step 1 never uses, and phrases that tell the customer when or how to cut over: the
-# model-text rule (``cutover_wording.MODEL_TEXT_BANNED``, the one the schema-design prose
-# pass applies, #2197), and the words the modernizer's own text never uses either. "ready"
-# counts at every use here, unless READY_FORMS or a pinned line allows it.
-BANNED = {
-    **MODEL_TEXT_BANNED,
-    "stop writes": r"\b(?:stop|stops|stopped|stopping|pause|freeze|freezing|froze)\s+"
-    r"(?:(?:the|your|all|its|their)\s+)?(?:application'?s?'?\s+)?writ(?:es|ing)\b",
-    "freeze writes": r"\bwrite[ -]freeze\b",
-    # #2113: the triggers-enable scripts are not cutover scripts, and #1948's names for them
-    # stay only as pinned legacy aliases (LEGACY_ALIASES).
-    "cutover script": r"\bcutover[\s_-]+scripts?\b",
-    "old trigger script name": r"\bcutover[\s_-]+(?:routines?|check|resume)\b|\bcutover\.md\b",
-    # #2434: a condition the cutover waits on ("its cutover waits until ...", "each wave cuts
-    # over only once its gate passes"), and "safe" as a claim about approving or moving.
-    "cutover condition": r"\bcut\s*over\s+(?:waits?|happens?|starts?|follows?|proceeds?)\b"
-    r"|\bcuts?\s+over\s+(?:only\s+)?(?:once|when|after|until|if)\b|\bcuts?\s+over\s+only\b",
-    "safe to approve": r"\bsafe\s+to\s+(?:approve|start|begin|proceed|move|switch|migrate|go|cut)\b"
-    r"|\b(?:wave|move|step|plan|migration|target)\s+is\s+(?:now\s+)?safe\b",
-}
+# one list (``cutover_wording.MODEL_TEXT_BANNED``), which the schema-design prose pass applies
+# to model text too (#2197, #2665). "ready" counts at every use here, unless READY_FORMS or a
+# pinned line allows it.
+BANNED = MODEL_TEXT_BANNED
 #: The labels for #1948's names, checked in every tracked file (``test_no_tracked_file_...``).
 OLD_NAMES = ("cutover script", "old trigger script name")
 # "ready" is allowed anywhere only in these exact forms, never as a readiness claim; every
@@ -160,6 +145,21 @@ LEGACY_ALIASES = {
     (
         "tests/contract/test_declared_artifacts.py",
         'r"data-movement/step-\\d+/cutover-check\\.json": (',
+    ),
+    # The shared list's own lines (#2665): the label and the comment that names the old names,
+    # and the per-label samples of the test that keeps the checks on one list.
+    (
+        "src/shared/cutover_wording.py",
+        "# #2113: the triggers-enable scripts are not cutover scripts",
+    ),
+    ("src/shared/cutover_wording.py", '"cutover script": r"\\bcutover[\\s_-]+scripts?\\b",'),
+    (
+        "tests/unit/agents/referee/test_cutover_advice_in_model_prose.py",
+        '"cutover script": "Run the cutover scripts for the triggers.",',
+    ),
+    (
+        "tests/unit/agents/referee/test_cutover_advice_in_model_prose.py",
+        '"old trigger script name": "Run the cutover check on the triggers.",',
     ),
     # The tests of those aliases.
     (
@@ -675,7 +675,10 @@ SKILL_RULE = (
     'sentence about it is "Decommissioning the source database is your responsibility." Never '
     'say when, in what order or whether to cut over, switch or decommission (no "before '
     'cutover", "after cutover", "once you have completed your cutover", "once replication has '
-    'caught up", "when lag reaches zero"), and never use "caught up", "proven" or "ready" as readiness wording. Never write '
+    'caught up", "when lag reaches zero"), and never use "caught up", "proven" or "ready" as readiness wording.'
+    ' Never tell the customer to stop, pause or freeze writes, never call a step "safe to start" '
+    'or "safe to approve", never say a wave "cuts over when" or "once" anything happens, and '
+    "never name a script or a check after the cutover. Never write "
     '"in sync": a copy that CDC keeps current from its owner is "kept current by CDC".'
 )
 # Each skill whose text reaches a deliverable, and the section that holds the rule (the one
