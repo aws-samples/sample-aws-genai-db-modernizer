@@ -165,6 +165,26 @@ def test_a_good_repair_waits_for_the_proof_and_is_never_proved(tmp_path):
     assert "proved" not in result.counts
 
 
+def test_a_change_note_with_cutover_advice_is_left_out(tmp_path, capsys):
+    """#2665: the change note reaches the deliverables; one that speaks of the cutover is
+    replaced, the repair is kept, and the swap is logged."""
+    from src.shared.cutover_wording import cutover_claims
+    from tests.unit.docs.test_no_cutover_advice import _findings
+
+    seam = _seam()
+    note = "Calls pg_current_wal_lsn; stop writes to the table before you deploy it."
+    result = seam.apply_routine_repair_llm_output(_plan(tmp_path), _answer(change_note=note))
+    (row,) = result.routines
+    assert row.state == "repaired_pending_proof"
+    assert row.repaired_create == fx.WAL_REPAIRED
+    assert row.change_note == seam.CHANGE_NOTE_LEFT_OUT
+    assert cutover_claims(seam.CHANGE_NOTE_LEFT_OUT) == []
+    assert _findings("note", seam.CHANGE_NOTE_LEFT_OUT, deliverable=True) == []
+    logged = capsys.readouterr()
+    line = f'function {fx.WAL} change_note: cutover advice ("stop writes")'
+    assert line in logged.out + logged.err
+
+
 @pytest.mark.parametrize(
     ("create", "code"),
     [

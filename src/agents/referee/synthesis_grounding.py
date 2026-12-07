@@ -36,6 +36,7 @@ from src.agents.referee.schema_fields import field_list
 from src.agents.referee.summary_input_budget import TOTAL_FIELD_NAMES
 from src.agents.referee.table_resolution import TableNameResolver
 from src.shared.cache_engines import CACHE_ENGINES
+from src.shared.cutover_wording import cutover_claims
 from src.shared.engine_names import display_engine
 from src.shared.prose_style import find_style_hits
 from src.shared.risk_severity import count_by_severity
@@ -1567,6 +1568,26 @@ def build_fallback_summary(effective_architecture: dict | None) -> str | None:
             + " not need a separate deployment."
         )
     return " ".join(parts)
+
+
+def check_summary_cutover(summary: str) -> list[dict]:
+    """Cutover findings for a generated summary (#2665).
+
+    Any phrase of the deliverables' banned list (``cutover_wording.cutover_claims``, the
+    one the schema-design prose pass applies) is one high-confidence finding: the summary
+    falls back to the deterministic one, and the model gets one rewrite with the warning.
+    The message names the phrases, for the audit trail; ``fallback_withheld_reason`` maps
+    the ``cutover advice`` marker to a plain clause.
+    """
+    labels = sorted({f'"{c.label}"' for c in cutover_claims(summary or "")})
+    if not labels:
+        return []
+    return [
+        {
+            "high_confidence": True,
+            "message": "[high confidence] cutover advice: the summary uses " + ", ".join(labels),
+        }
+    ]
 
 
 def check_summary_style(summary: str, identifiers: Iterable[str] = ()) -> list[dict]:

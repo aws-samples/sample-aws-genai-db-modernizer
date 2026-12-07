@@ -20,6 +20,7 @@ from src.agents.referee.reality_check_summary import build_final_summary, finali
 from src.agents.referee.synthesis_handler import apply_synthesis_llm_output
 from src.agents.referee.synthesis_prose import clean_schema_design_prose
 from src.report.formatting import fallback_withheld_reason
+from src.shared.cutover_wording import cutover_claims
 from src.shared.prose_style import find_style_hits
 from src.tools.validation.customer_text_guard import scan_json
 from tests.unit.agents.referee.test_reality_check_summary import (
@@ -30,6 +31,7 @@ from tests.unit.agents.referee.test_reality_check_summary import (
 )
 from tests.unit.agents.referee.test_synthesis_migration_waves import DB, JOB
 from tests.unit.agents.referee.test_synthesis_migration_waves import store as migration_waves_store
+from tests.unit.docs.test_no_cutover_advice import _findings
 
 DET_SUMMARY = "deterministic fallback summary"
 
@@ -83,8 +85,41 @@ class TestSynthesisSummary:
         assert reason == "used wording outside the report's plain-language style"
         assert find_style_hits(reason) == []
 
+    def test_cutover_advice_sends_the_summary_back_and_names_the_reason(self) -> None:
+        """#2665: a phrase the deliverables never use about the cutover rejects the summary,
+        so the model gets one rewrite with the warning, as for a style hit."""
+        llm = "DynamoDB takes the reads once the application stops writing to the topics table."
+        out = apply_synthesis_llm_output(_det(), {"executive_summary": llm})
+        assert out["summary_source"] == "deterministic_fallback"
+        assert out["executive_summary"] == DET_SUMMARY
+        assert out["summary_llm"] == llm
+        assert out["summary_validation_warnings"] == [
+            '[high confidence] cutover advice: the summary uses "stop writes"'
+        ]
+        reason = fallback_withheld_reason(out)
+        assert reason == "said more about the cutover than whose it is"
+        assert find_style_hits(reason) == [] and cutover_claims(reason) == []
+        assert _findings("note", reason, deliverable=True) == []
+
+    @pytest.mark.passes_on_main
+    def test_the_cutover_sentence_itself_is_kept(self) -> None:
+        llm = "DynamoDB takes the reads. The cutover is your responsibility."
+        out = apply_synthesis_llm_output(_det(), {"executive_summary": llm})
+        assert out["summary_source"] == "llm"
+
 
 class TestRealityCheckSummary:
+    def test_cutover_advice_sends_the_summary_back_to_the_final_records(self) -> None:
+        """#2665: the approval gate shows this summary; cutover advice rejects it."""
+        text = ACCURATE_SUMMARIES["run-ui"] + " Freeze writes before the switch."
+        result = self._result(text)
+        finalize_executive_summary(result)
+        assert result["executive_summary_source"] == "deterministic_fallback"
+        assert result["executive_summary"] == build_final_summary(BEFORE, AFTER, CONSOLIDATIONS)
+        assert result["executive_summary_validation_warnings"] == [
+            'The summary gave cutover advice: "stop writes"'
+        ]
+
     def _result(self, summary: str) -> dict:
         return {
             "executive_summary": summary,

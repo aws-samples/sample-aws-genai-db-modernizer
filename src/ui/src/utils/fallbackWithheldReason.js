@@ -26,6 +26,8 @@
 export const FALLBACK_REASONS = [
   ['internal field', "named one of this codebase's internal field names"],
   ['plain-prose style list', "used wording outside the report's plain-language style"],
+  // #2665: synthesis_grounding.check_summary_cutover.
+  ['cutover advice', 'said more about the cutover than whose it is'],
   ['migration waves move', 'stated a migration order that contradicts the roadmap'],
   [
     'but the risk register has',
