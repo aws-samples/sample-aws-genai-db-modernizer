@@ -69,6 +69,9 @@ def test_no_table_has_writes_on_two_engines(run: PipelineResult) -> None:
                 assert table["source_of_truth"] == table["write_engines"][0]
 
 
+# Reads only its own deterministic runs, never the model run's job, so the
+# headless e2e-llm run skips it; the deterministic e2e shards run it (#2667).
+@pytest.mark.deterministic
 def test_trailgear_shipments_insert_and_update_share_one_engine(
     trailgear_run: PipelineResult,
 ) -> None:
