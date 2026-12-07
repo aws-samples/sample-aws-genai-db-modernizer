@@ -24,7 +24,9 @@ LLM mode (AGENTS.md, "The LLM seam pattern"):
    contract raises ``ValidationError`` and marks nothing). A candidate that renames the
    routine, changes its signature, adds an object, names another schema, is not one
    statement of its kind, or changes nothing is refused (:func:`repair_refusal`); every
-   other one is ``repaired_pending_proof``. Nothing here marks a routine proved or
+   other one is ``repaired_pending_proof``. Its ``change_note`` reaches the deliverables, so a
+   note with a phrase they never use about the cutover (``cutover_claims``, #2665) is
+   replaced by ``CHANGE_NOTE_LEFT_OUT`` and the swap is logged. Nothing here marks a routine proved or
    carries it: the side-by-side comparison (#1944) and the test-cluster proof (#1945)
    decide, in the repair loop (#1941).
 
@@ -63,6 +65,8 @@ from src.contracts.routine_repair import (
     parse_routine_repair_response,
 )
 from src.shared.bedrock_guardrail import GuardrailConfigError, GuardrailIntervened
+from src.shared.cutover_wording import cutover_claims
+from src.shared.progress import say
 from src.shared.skill_sections import skill_sections
 from src.tools.routines.migration import collection_routines
 from src.tools.routines.repair_screen import RepairedRoutine, hinted_calls, refusal_of
@@ -436,6 +440,19 @@ def run_without_repair(det: RoutineRepairPlan) -> RoutineRepairContract:
     )
 
 
+#: The change note a repair keeps when the model's own note spoke of the cutover (#2665).
+CHANGE_NOTE_LEFT_OUT = "The model's note on the change is left out: it spoke of the cutover."
+
+
+def _change_note(routine: str, note: str) -> str:
+    """``note``, or ``CHANGE_NOTE_LEFT_OUT`` when it has a phrase the deliverables never use."""
+    labels = sorted({f'"{c.label}"' for c in cutover_claims(note)})
+    if not labels:
+        return note
+    say(f"[routine-repair] {routine} change_note: cutover advice ({', '.join(labels)})")
+    return CHANGE_NOTE_LEFT_OUT
+
+
 def apply_routine_repair_llm_output(
     det: RoutineRepairPlan,
     llm_output: Mapping[str, Any] | RoutineRepairResponse,
@@ -493,7 +510,7 @@ def apply_routine_repair_llm_output(
                 **base,
                 state="repaired_pending_proof",
                 repaired_create=answer.repaired_create,
-                change_note=answer.change_note,
+                change_note=_change_note(f"{c.kind} {c.routine_id}", answer.change_note),
             )
         )
     return _result(det, rows, llm_mode, ignored=ignored)

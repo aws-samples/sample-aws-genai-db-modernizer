@@ -190,13 +190,14 @@ def test_a_field_with_cutover_advice_and_a_style_hit_logs_both() -> None:
     ]
 
 
+@pytest.mark.passes_on_main
 def test_the_prose_pass_and_the_guard_use_one_rule() -> None:
     """The guard's model-text words are the shared rule's, and the pass rejects every
     sentence the guard flags and keeps every one it passes."""
     from src.shared.cutover_wording import MODEL_TEXT_BANNED, MODEL_TEXT_LABELS
     from tests.unit.docs import test_no_cutover_advice as guard
 
-    assert {label: guard.BANNED[label] for label in MODEL_TEXT_LABELS} == MODEL_TEXT_BANNED
+    assert guard.BANNED == MODEL_TEXT_BANNED and tuple(guard.BANNED) == MODEL_TEXT_LABELS
     for advice in guard.MODEL_TEXT_ADVICE:
         out, rejections = clean_schema_design_prose("dynamodb", _trade_off_design(advice))
         assert out is not None and out["trade_offs"][0]["impact"] == _review("dynamodb"), advice
@@ -205,6 +206,138 @@ def test_the_prose_pass_and_the_guard_use_one_rule() -> None:
         out, rejections = clean_schema_design_prose("dynamodb", _trade_off_design(fine))
         assert out is not None and out["trade_offs"][0]["impact"] == fine, fine
         assert rejections == [], fine
+
+
+# #2665: one sentence per phrase the deliverables guard rejects. A Discourse e2e-llm run's
+# designer wrote "stops writing" into risk text, which the model-text check let through and
+# the deliverables guard then failed in both reports.
+EVERY_LABEL = {
+    "caught up": "Wait for replication to catch up.",
+    "in sync": "Switch once Aurora is in sync via CDC.",
+    "proven": "The move is proven.",
+    "ready": "The table is ready to switch.",
+    "safe to cut over": "It is safe to cut over now.",
+    "applied the last change": "Switch once the task has applied the last change.",
+    "lag is zero": "Switch when the lag is zero.",
+    "cutover timing": "Load-test the queries before cutover.",
+    "decommission": "Retire the legacy source.",
+    "stop writes": "The application stops writing to the topics table during the move.",
+    "freeze writes": "Plan a write freeze for the posts table.",
+    "cutover script": "Run the cutover scripts for the triggers.",
+    "old trigger script name": "Run the cutover check on the triggers.",
+    "cutover condition": "Wave 2 cuts over when its gate passes.",
+    "safe to approve": "The wave is safe to start.",
+}
+
+
+# #2665 review: what "stop writes" means. Advice to stop, pause or freeze writes as a step of
+# the move counts; what a design no longer writes, a failover's pause and an engine's own
+# behaviour do not. The saved Discourse run's migration note (``FINE_STOP_WRITES[0]``) is the
+# sentence the first pattern blanked.
+ADVICE_STOP_WRITES = [
+    "Stop writes to the source.",
+    "Stop all writes.",
+    "Freeze writes.",
+    "Pause writes during the move.",
+    "The application stops writing to MySQL.",
+    "Stop your applications' writes to the source, then wait.",
+    "Freeze writes on the source first.",
+    "Pause all writes, then switch the reads.",
+    "Freeze writes before the switch.",
+]
+FINE_STOP_WRITES = [
+    "The trigger rejects changes to topic_id. The application stops writing topic_id on "
+    "UpdateItem and adds the condition expression `attribute_not_exists(topic_id) OR topic_id = "
+    ":topic_id` to any write that carries it.",
+    "During failover the writer stops writing for about 30 seconds.",
+    "With noeviction, Valkey stops writes once memory is full.",
+    "DynamoDB throttles and stops writes on a hot partition.",
+]
+
+
+@pytest.mark.parametrize("advice", ADVICE_STOP_WRITES)
+def test_every_check_rejects_advice_to_stop_writes(advice: str) -> None:
+    from src.shared.cutover_wording import cutover_claims
+    from tests.unit.docs.test_no_cutover_advice import _findings
+
+    assert any(": stop writes: " in f for f in _findings("sample", advice, deliverable=True))
+    assert "stop writes" in {c.label for c in cutover_claims(advice)}
+    out, rejections = clean_schema_design_prose("dynamodb", _trade_off_design(advice))
+    assert out is not None and out["trade_offs"][0]["impact"] == _review("dynamodb")
+    assert rejections == ['dynamodb trade_offs[0].impact: cutover advice ("stop writes")']
+
+
+# Main's model-text list has no "stop writes" label, so this guard of no false positive
+# passes there by construction.
+@pytest.mark.passes_on_main
+@pytest.mark.parametrize("fine", FINE_STOP_WRITES)
+def test_every_check_keeps_a_sentence_about_what_is_written(fine: str) -> None:
+    from src.shared.cutover_wording import cutover_claims
+    from tests.unit.docs.test_no_cutover_advice import _findings
+
+    assert _findings("sample", fine, deliverable=True) == []
+    assert cutover_claims(fine) == []
+    out, rejections = clean_schema_design_prose(
+        "dynamodb", {"migration_notes": [{"application_logic_required": fine}]}
+    )
+    assert out is not None and out["migration_notes"][0]["application_logic_required"] == fine
+    assert rejections == []
+
+
+def test_the_deliverables_list_is_the_model_text_list() -> None:
+    """#2665: the guard checks deliverables with the shared list itself, and every label in
+    it has a sentence below, so a phrase added for the deliverables is checked in model text."""
+    from src.shared.cutover_wording import MODEL_TEXT_BANNED
+    from tests.unit.docs import test_no_cutover_advice as guard
+
+    # One object, on purpose: the guard's BANNED is the production list itself, never a copy,
+    # so the two can never hold different phrases.
+    assert guard.BANNED is MODEL_TEXT_BANNED, "the guard must check with MODEL_TEXT_BANNED itself"
+    assert set(EVERY_LABEL) == set(MODEL_TEXT_BANNED)
+
+
+@pytest.mark.parametrize("label", sorted(EVERY_LABEL))
+def test_model_text_rejects_every_phrase_the_deliverables_reject(label: str) -> None:
+    """#2665: a sentence the deliverables guard rejects goes back to deterministic text."""
+    from src.shared.cutover_wording import cutover_claims
+    from tests.unit.docs.test_no_cutover_advice import _findings
+
+    sentence = EVERY_LABEL[label]
+    assert any(f": {label}: " in f for f in _findings("sample", sentence, deliverable=True))
+    assert label in {c.label for c in cutover_claims(sentence)}
+    out, rejections = clean_schema_design_prose("dynamodb", _trade_off_design(sentence))
+    assert out is not None and out["trade_offs"][0]["impact"] == _review("dynamodb")
+    assert len(rejections) == 1 and f'"{label}"' in rejections[0], rejections
+
+
+def test_a_designer_risk_that_stops_writes_is_dropped() -> None:
+    """#2665: the risk text (an unsupported pattern's reason, a migration note) falls back to
+    the risk builder's own wording, and the rejection is logged."""
+    schema = {
+        "unsupported_patterns": [
+            {
+                "pattern": "multi-table transaction",
+                "reason": "The application stops writing to topics while the posts move.",
+                "recommendation": "Freeze writes to the posts table during the move.",
+            }
+        ],
+        "migration_notes": [
+            {"application_logic_required": "Pause all writes, then switch the reads."}
+        ],
+    }
+    out, rejections = clean_schema_design_prose("dynamodb", schema)
+    assert out is not None
+    pattern = out["unsupported_patterns"][0]
+    assert pattern["reason"] == ""
+    assert pattern["recommendation"] == (
+        "Review these queries with the DynamoDB schema design before migration."
+    )
+    assert out["migration_notes"][0]["application_logic_required"] == ""
+    assert rejections == [
+        'dynamodb unsupported_patterns[0].reason: cutover advice ("stop writes")',
+        'dynamodb migration_notes[0].application_logic_required: cutover advice ("stop writes")',
+        'dynamodb unsupported_patterns[0].recommendation: cutover advice ("stop writes")',
+    ]
 
 
 DATA_MODELING_SKILLS = (
@@ -230,12 +363,13 @@ def test_every_designer_skill_says_what_the_pass_does(name: str) -> None:
 
 
 def test_the_fallback_rule_names_decommissioning() -> None:
-    """#2265: a field that advises on decommissioning is swapped too, and the skills say so."""
+    """#2265: a field that advises on decommissioning is swapped too, and the skills say so;
+    #2665: so is one that tells the customer to stop writes."""
     from src.shared.cutover_wording import CUTOVER_FALLBACK_RULE
 
     assert CUTOVER_FALLBACK_RULE == (
-        "Synthesis swaps a field that says when to cut over, that advises on decommissioning, "
-        "or that uses readiness wording, for a short deterministic sentence."
+        "Synthesis swaps a field that says when to cut over, that advises on decommissioning or on "
+        "stopping writes, or that uses readiness wording, for a short deterministic sentence."
     )
 
 
