@@ -39,7 +39,8 @@ which read a value whole where main's cut it short (#2247, #2260), YAML block sc
 values inside arrays and objects and unclosed quotes (#2263), SQL quoting in the
 source dialect and dynamic SQL (#2262, #2630), the later lines of a value that spans
 lines (#2604), a YAML plain value continued on a more indented line (#2661), and a
-value continued past a line break inside a JSON string (#2659). A baseline hit is added wherever a hit of this
+value continued past a line break inside a JSON string or into the next string
+(#2659, #2660). A baseline hit is added wherever a hit of this
 module's rules of the same kind does not already cover it, and ``credential_spans``
 merges main's spans in, so the newer rules can only add masking or findings. The one
 exception is a listed example value (#2212), which is neither found nor masked though
@@ -1335,12 +1336,16 @@ def _pair_hits(
 
 
 def _multiline_hits(
-    lines: list[str], narrow_key_names: bool = False, dialect: str = ""
+    lines: list[str],
+    narrow_key_names: bool = False,
+    dialect: str = "",
+    withhold_carried: bool = False,
 ) -> dict[int, list[tuple[str, tuple[int, int] | None, str]]]:
     """The values a line-by-line scan cannot see, by line index: a Markdown table
     column's cells, a YAML block scalar's lines, an array's values under a credential
     key, and the later lines of a value that spans lines. A ``None`` span is a value
-    that cannot be placed (the redaction is incomplete)."""
+    that cannot be placed (the redaction is incomplete); ``withhold_carried`` as
+    in ``_string_hits``."""
     found: dict[int, list[tuple[str, tuple[int, int] | None, str]]] = {
         index: list(hits) for index, hits in _table_hits(lines, narrow_key_names).items()
     }
@@ -1354,7 +1359,7 @@ def _multiline_hits(
             found.setdefault(index, []).extend(hits)
     for index, hits in _plain_continued_hits(lines, narrow_key_names, dialect).items():
         found.setdefault(index, []).extend(hits)
-    for index, hits in _string_hits(lines, narrow_key_names, dialect).items():
+    for index, hits in _string_hits(lines, narrow_key_names, dialect, withhold_carried).items():
         found.setdefault(index, []).extend(hits)
     return found
 
@@ -1668,13 +1673,23 @@ def _spanning_hits(
 
 
 def _string_hits(
-    lines: list[str], narrow_key_names: bool = False, dialect: str = ""
+    lines: list[str],
+    narrow_key_names: bool = False,
+    dialect: str = "",
+    withhold_carried: bool = False,
 ) -> dict[int, list[tuple[str, tuple[int, int] | None, str]]]:
-    """The values continued inside JSON strings, by raw line index. Each JSON string is
-    decoded and read as the lines it holds, so a line break escaped inside it
+    """The values continued inside or across JSON strings, by raw line index. Each JSON
+    string is decoded and read as the lines it holds, so a line break escaped inside it
     (``"... 'password=<a>\\n<b>';"``, #2659) ends a line as a raw one does, and the
     passes for values that span lines (``_continued_hits``, ``_plain_continued_hits``)
     read those lines; each hit is placed back on the raw line and offsets it came from.
+    Then the strings are read in order as one run of lines, the end of each ending a
+    line, so a value still open at the end of a string goes on in the next string or
+    JSONL record (``"... 'password=<a>"`` then ``"<b>';"``, #2660). Where it goes on is
+    a guess (a later string's quote may be prose), so what only this reading finds is
+    masked (comment masking, which has no file to withhold) or, with
+    ``withhold_carried`` (the CI redaction), an unplaced hit: the redaction is
+    incomplete and the file is withheld.
     Strings inside strings are read the same way, to ``_STRING_LEVELS`` levels; a
     credential pair in a string nested deeper is an unplaced hit, so the redaction is
     incomplete and the file is withheld. Each level is no longer than the one above it,
@@ -1682,6 +1697,11 @@ def _string_hits(
     found: dict[int, list[tuple[str, tuple[int, int] | None, str]]] = {}
     chain: list[list[_StringLine]] = []
     parents = lines
+
+    def place(index: int, kind: str, span: tuple[int, int] | None, key: str) -> None:
+        raw_index, raw_span = _to_raw_line(chain, index, span)
+        found.setdefault(raw_index, []).append((kind, raw_span, key))
+
     for level in range(_STRING_LEVELS + 1):
         if not any(_KEY_WORD_RE.search(line) for line in parents):
             break
@@ -1694,17 +1714,22 @@ def _string_hits(
             # whose continuation is unknown, so the redaction is incomplete.
             for index, text in enumerate(texts):
                 for pair in _pairs(text, narrow_key_names, dialect):
-                    raw_index, _span = _to_raw_line(chain, index, None)
-                    found.setdefault(raw_index, []).append((pair.kind, None, pair.key))
+                    place(index, pair.kind, None, pair.key)
             break
+        inside: set[int] = set()
         starts = [i for i, line in enumerate(where) if line.start == 0] + [len(where)]
         for lo, hi in zip(starts, starts[1:], strict=False):
             if hi - lo < 2:
                 continue
             for index, entries in _spanning_hits(texts[lo:hi], narrow_key_names, dialect).items():
+                inside.add(lo + index)
                 for kind, span, key in entries:
-                    raw_index, raw_span = _to_raw_line(chain, lo + index, span)
-                    found.setdefault(raw_index, []).append((kind, raw_span, key))
+                    place(lo + index, kind, span, key)
+        for index, entries in _spanning_hits(texts, narrow_key_names, dialect).items():
+            if index in inside:
+                continue
+            for kind, span, key in entries:
+                place(index, kind, None if withhold_carried else span, key)
         parents = texts
     return found
 
@@ -1901,7 +1926,7 @@ def _scan_lines(
 ):
     lines = text.splitlines(keepends=True)
     bodies = [line.rstrip("\r\n") for line in lines]
-    tables = _multiline_hits(bodies, narrow_key_names, dialect)
+    tables = _multiline_hits(bodies, narrow_key_names, dialect, withhold_carried=True)
     # Main's Markdown column rule too, so the union holds for tables as well (#2595).
     for index, entries in _baseline._table_hits(bodies, narrow_key_names).items():
         rules = [(kind, span) for kind, span, _ in tables.get(index, [])]

@@ -3,11 +3,13 @@
 
 """A credential value continued where the line-by-line reading of #2604 cannot see it.
 
-#2604 masks the later lines of a value that runs on past its raw line. Two shapes
+#2604 masks the later lines of a value that runs on past its raw line. Three shapes
 went on past something else and kept their second part:
 
 - #2659: an escaped line break (``\\n``) inside one JSON string, where the string's
   text goes on to a new line only once the string is decoded;
+- #2660: the next JSONL record, or the next string of pretty-printed JSON, that a
+  tool's output was split into;
 - #2661: a YAML plain value continued on a more indented line (``password: <a>`` then
   ``  <b>``), which YAML reads as one value, ``<a> <b>``.
 
@@ -142,6 +144,105 @@ def test_strings_nested_deeper_than_the_levels_read_withhold_the_file(levels: in
         assert not out.complete, out.text
 
 
+# -- #2660: a value carried into the next JSONL record or JSON string ------------------
+
+
+@pytest.mark.parametrize(
+    ("make", "kept"),
+    [
+        (
+            lambda: json.dumps({"t": "SET @p = 'password=" + _A})
+            + "\n"
+            + json.dumps({"t": _B + "';"}),
+            ('{"t": "',),
+        ),
+        (
+            lambda: json.dumps(
+                {"x": ["SET @p = 'password=" + _A, _B + "';", "SELECT 1;"]}, indent=2
+            ),
+            ('"SELECT 1;"', '"x": ['),
+        ),
+        (
+            lambda: json.dumps({"t": "SET @p = 'password=" + _A})
+            + "\n"
+            + json.dumps({"t": "more " + _B})
+            + "\n"
+            + json.dumps({"t": _B + "' WHERE id = 1;"}),
+            ("' WHERE id = 1;",),
+        ),
+        (
+            lambda: json.dumps({"t": "SET @p = 'password=" + _A}) + json.dumps({"t": _B + "';"}),
+            ("';",),
+        ),
+    ],
+    ids=["two-records", "pretty-printed", "three-records", "records-on-one-line"],
+)
+def test_a_value_carried_into_the_next_json_string_keeps_no_part_of_it(make, kept) -> None:  # type: ignore[no-untyped-def]
+    """The JSON strings are read in order as lines. Where a value still open at the end
+    of one string goes on is a guess (a later quote may be an apostrophe in prose), so
+    the CI redaction withholds the file, and comment masking, which has nothing to
+    withhold, masks the next strings up to the quote that closes the value. A JSON key
+    is no part of it and stays."""
+    text = make()
+    for engine in _ENGINES:
+        masked = scrub_comment(text, source_engine=engine)
+        assert _A not in masked and _B not in masked, (engine, masked)
+        for rest in kept:
+            assert rest in masked, (engine, rest, masked)
+    at = text.index(_B)
+    assert any(a <= at and at + len(_B) <= b for a, b in credential_spans(text))
+    for out in _redactions(text):
+        assert _A not in out.text, out.text
+        assert not out.complete, out.text
+
+
+def test_a_carried_value_that_never_closes_withholds_the_file() -> None:
+    text = "\n".join(json.dumps({"t": t}) for t in ("SET @p = 'password=" + _A, _B, "more"))
+    for out in _redactions(text):
+        assert _A not in out.text, out.text
+        assert not out.complete
+    assert _B not in scrub_comment(text)
+
+
+@pytest.mark.passes_on_main  # what must not change: a value that closes keeps the next string
+@pytest.mark.parametrize(
+    "make",
+    [
+        lambda: json.dumps({"t": "SET @p = 'password=" + _A + "';"}) + "\n" + json.dumps({"t": _B}),
+        lambda: json.dumps({"t": "password=" + _A}) + "\n" + json.dumps({"t": _B + "'"}),
+        lambda: json.dumps({"t": "the admin's password=" + _A})
+        + "\n"
+        + json.dumps({"t": _B + "'"}),
+        lambda: json.dumps({"password": _A, "user": _B}, indent=2),
+    ],
+    ids=["closed-literal", "unquoted", "possessive", "pretty-object"],
+)
+def test_a_value_that_ends_in_its_string_keeps_the_next_string(make) -> None:  # type: ignore[no-untyped-def]
+    text = make()
+    for out in _redactions(text):
+        assert _A not in out.text, out.text
+        assert _B in out.text, out.text
+        assert out.complete, out.text
+
+
+@pytest.mark.passes_on_main  # what must not change: a quoted run outside JSON is no string
+@pytest.mark.parametrize(
+    "text",
+    [
+        '-- 5" display; password = \'{a}"""{b}',
+        'say "x" password=\'{a}" then "{b}\'',
+    ],
+    ids=["sql-comment", "prose"],
+)
+def test_a_quoted_run_where_json_puts_no_string_carries_no_value(text: str) -> None:
+    """A ``"`` run JSON could not hold (after a word, before one) is read as no JSON
+    string, so a value whose end its line shows is not carried and the file is kept."""
+    text = text.format(a=_A, b=_B)
+    for out in _redactions(text):
+        assert _A not in out.text, out.text
+        assert out.complete, out.text
+
+
 # -- #2661: a YAML plain value continued on a more indented line ----------------------
 
 
@@ -209,12 +310,22 @@ _SHAPES = {
     "escaped-lines-in-one-string": lambda n: json.dumps(
         {"t": "SET @p = 'password=" + _A + "\n" + "\n".join([_B] * n) + "';"}
     ),
+    "unclosed-values-in-strings": lambda n: json.dumps(["password='" + _A] * n, indent=0),
+    "records-of-unclosed-values": lambda n: "\n".join(
+        json.dumps({"t": "SET @p = 'password=" + _A}) for _ in range(n)
+    ),
+    "records-a-value-runs-over": lambda n: json.dumps({"t": "SET @p = 'password=" + _A})
+    + "\n"
+    + "\n".join(json.dumps({"t": _B}) for _ in range(n))
+    + "\n"
+    + json.dumps({"t": "';"}),
     "nested-strings": lambda n: json.dumps({"t": json.dumps(["token='" + _A] * n)}),
     "indented-lines": lambda n: "password: " + _A + "\n" + "\n".join(["  " + _B] * n),
     "plain-values": lambda n: "\n".join(["password: " + _A + "\n  " + _B] * n),
 }
 
 
+@pytest.mark.passes_on_main  # a cost guard: main reads no continued lines to time
 @pytest.mark.parametrize("make", [pytest.param(m, id=k) for k, m in _SHAPES.items()])
 def test_the_continued_value_scan_is_linear(make) -> None:  # type: ignore[no-untyped-def]
     assert_linear(make, lambda text: scrub_comment(text), sizes=(250, 2_000))
