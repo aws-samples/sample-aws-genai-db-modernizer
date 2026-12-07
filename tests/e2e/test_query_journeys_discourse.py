@@ -22,6 +22,8 @@ from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
 from pathlib import Path
 
+import pytest
+
 from src.api.routes import graph as graph_route
 from src.api.routes import query_journeys as journeys_route
 from src.graph.populators import rebuild_graph
@@ -77,6 +79,9 @@ def _check_pages(pages: dict[int, dict], expected_ids: list[str]) -> None:
     assert listed == expected_ids
 
 
+# Reads only its own deterministic runs, never the model run's job, so the
+# headless e2e-llm run skips it; the deterministic e2e shards run it (#2667).
+@pytest.mark.deterministic
 def test_parallel_journey_pages_never_503_on_discourse(discourse_run, tmp_path):
     """The live API (its real wiring and default graph settings) serves the
     results page's burst of page requests, round after round, without a 503."""
@@ -124,6 +129,9 @@ def test_parallel_journey_pages_never_503_on_discourse(discourse_run, tmp_path):
 SMALL_POOL_BYTES = 64 * 1024 * 1024
 
 
+# Reads only its own deterministic runs, never the model run's job, so the
+# headless e2e-llm run skips it; the deterministic e2e shards run it (#2667).
+@pytest.mark.deterministic
 def test_journey_pages_fit_a_small_buffer_pool(discourse_run, tmp_path, monkeypatch):
     """Parallel page requests against a read handle with a 64 MiB buffer pool all
     succeed: each request's graph work is bounded by its page, not the job size."""

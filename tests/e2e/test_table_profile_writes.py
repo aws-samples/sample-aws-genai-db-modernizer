@@ -18,6 +18,8 @@ from __future__ import annotations
 
 import json
 
+import pytest
+
 from src.agents.referee.table_resolution import SourceScope
 from src.agents.referee.write_groups import collector_write_groups, written_tables
 from src.contracts.analysis_output import WorkloadAnalysis
@@ -66,6 +68,9 @@ def test_only_writes_not_typed_as_dml_change_a_profile(run: PipelineResult) -> N
         assert untyped == {}, run.db
 
 
+# Reads its own deterministic discourse run, never the model run's job, so the
+# headless e2e-llm run skips it; the deterministic e2e shards run it (#2667).
+@pytest.mark.deterministic
 def test_discourse_user_badges_counts_its_cte_writes(discourse_run: PipelineResult) -> None:
     """The #1348 repro: 39 of user_badges' writes are ``WITH w AS (INSERT ...) SELECT``."""
     collector = _collector(discourse_run)

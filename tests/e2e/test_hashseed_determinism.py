@@ -39,7 +39,9 @@ import pytest
 
 from tests.e2e.pipeline import REPO, SAMPLES, _env, unzip_sample
 
-pytestmark = pytest.mark.e2e
+# Reads only its own deterministic runs, never the model run's job, so the
+# headless e2e-llm run skips it; the deterministic e2e shards run it (#2667).
+pytestmark = [pytest.mark.e2e, pytest.mark.deterministic]
 
 SEEDS = ("0", "1", "2", "3", "4", "5")
 JOB = "hashseed"

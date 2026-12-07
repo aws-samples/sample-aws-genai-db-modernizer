@@ -119,6 +119,9 @@ def pinned(
     }
 
 
+# Reads only its own deterministic runs, never the model run's job, so the
+# headless e2e-llm run skips it; the deterministic e2e shards run it (#2667).
+@pytest.mark.deterministic
 @pytest.mark.parametrize("sample", ["discourse", "trailgear"])
 def test_the_pin_keeps_opensearch_and_shallow_queries_stay_off(
     pinned: dict[str, dict], sample: str
@@ -148,6 +151,9 @@ def test_the_pin_keeps_opensearch_and_shallow_queries_stay_off(
     assert output["after_distribution"].get("opensearch")
 
 
+# Reads only its own deterministic runs, never the model run's job, so the
+# headless e2e-llm run skips it; the deterministic e2e shards run it (#2667).
+@pytest.mark.deterministic
 @pytest.mark.parametrize("sample", ["discourse", "trailgear"])
 def test_the_check_replays_from_the_customer_version(pinned: dict[str, dict], sample: str) -> None:
     from src.agents.referee.move_ledger import check_replay, state_of
