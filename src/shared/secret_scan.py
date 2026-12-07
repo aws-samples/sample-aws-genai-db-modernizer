@@ -38,8 +38,8 @@ rules as they were (``src/shared/secret_scan_baseline.py``), then this module's 
 which read a value whole where main's cut it short (#2247, #2260), YAML block scalars,
 values inside arrays and objects and unclosed quotes (#2263), SQL quoting in the
 source dialect and dynamic SQL (#2262, #2630), the later lines of a value that spans
-lines (#2604), and a YAML plain value continued on a more indented line (#2661). A
-baseline hit is added wherever a hit of this
+lines (#2604), a YAML plain value continued on a more indented line (#2661), and a
+value continued past a line break inside a JSON string (#2659). A baseline hit is added wherever a hit of this
 module's rules of the same kind does not already cover it, and ``credential_spans``
 merges main's spans in, so the newer rules can only add masking or findings. The one
 exception is a listed example value (#2212), which is neither found nor masked though
@@ -1354,6 +1354,8 @@ def _multiline_hits(
             found.setdefault(index, []).extend(hits)
     for index, hits in _plain_continued_hits(lines, narrow_key_names, dialect).items():
         found.setdefault(index, []).extend(hits)
+    for index, hits in _string_hits(lines, narrow_key_names, dialect).items():
+        found.setdefault(index, []).extend(hits)
     return found
 
 
@@ -1540,6 +1542,184 @@ def _plain_continued_hits(
             resume = last + 1
             break
     return found
+
+
+# A JSON string that closes on its line (``_json_strings``); a ``:`` after one
+# makes it an object's key. JSON puts one only after the start of the line, ``[``,
+# ``{``, ``,`` or ``:``, and before ``,``, ``]``, ``}``, ``:`` or the end of the line.
+# What ends a run of a JSON string's ordinary characters: its closing quote or an escape.
+_STRING_STOP_RE = re.compile(r'["\\]')
+_JSON_KEY_COLON_RE = re.compile(r"[ \t]*:")
+_JSON_AFTER_STRING_RE = re.compile(r"[ \t]*(?:[,\]}:]|$)")
+_JSON_BEFORE_STRING = frozenset("[{,:")
+_JSON_STRING_ESCAPE_RE = re.compile(r'\\(?:u([0-9a-fA-F]{4})|(["\\/bfnrt]))')
+_JSON_ONE_CHAR = {
+    '"': '"', "\\": "\\", "/": "/", "b": "\b", "f": "\f", "n": "\n", "r": "\r", "t": "\t"
+}  # fmt: skip
+# How many levels of strings inside strings ``_string_hits`` reads.
+_STRING_LEVELS = 4
+
+
+class _Decoded(NamedTuple):
+    """A JSON string's content with its escapes undone, and where each escape was:
+    its offset in ``text`` (``at``) and the characters the escapes up to and including
+    it saved (``saved``)."""
+
+    text: str
+    at: list[int]
+    saved: list[int]
+
+    def raw(self, offset: int) -> int:
+        """The offset in the escaped content of the character at ``offset`` in ``text``
+        (of the escape that stands for it), or of the end."""
+        k = bisect_left(self.at, offset)
+        return offset + (self.saved[k - 1] if k else 0)
+
+
+def _decode_json(content: str) -> _Decoded:
+    """``content`` with its JSON escapes undone; an escape JSON does not have stays."""
+    if "\\" not in content:
+        return _Decoded(content, [], [])
+    parts: list[str] = []
+    at: list[int] = []
+    saved: list[int] = []
+    cursor = length = total = 0
+    for m in _JSON_STRING_ESCAPE_RE.finditer(content):
+        literal = content[cursor : m.start()]
+        length += len(literal)
+        hexa, char = m.group(1), m.group(2)
+        parts += [literal, chr(int(hexa, 16)) if hexa else _JSON_ONE_CHAR[char]]
+        total += len(m.group(0)) - 1
+        at.append(length)
+        saved.append(total)
+        length += 1
+        cursor = m.end()
+    parts.append(content[cursor:])
+    return _Decoded("".join(parts), at, saved)
+
+
+class _StringLine(NamedTuple):
+    """A line of a decoded JSON string: the line of the level above it lies on (a raw
+    line at the first level), the decoded string, where the string's content starts on
+    that line, and where this line starts in the decoded string."""
+
+    parent: int
+    string: _Decoded
+    content_start: int
+    start: int
+
+
+def _json_strings(line: str) -> Iterator[tuple[int, int]]:
+    """The span of each JSON string's escaped content on ``line``, found left to right
+    in one pass that steps over each escape once, so a run of ``\\"`` costs linear
+    time. A string still open at the end of the line is none, and nothing after its
+    opening quote is read as a string."""
+    pos = 0
+    while (start := line.find('"', pos)) != -1:
+        at = start + 1
+        while True:
+            stop = _STRING_STOP_RE.search(line, at)
+            if stop is None:
+                return
+            if stop.group() == "\\":
+                at = stop.end() + 1
+                continue
+            yield start + 1, stop.start()
+            pos = stop.end()
+            break
+
+
+def _string_lines(parents: list[str]) -> tuple[list[str], list[_StringLine]]:
+    """Every JSON string on ``parents`` but an object's key, decoded, as lines in order:
+    each line break the string decodes to ends a line, and so does each string's end. A
+    quoted run where JSON puts no string (``-- 5" display; ...``) is none."""
+    texts: list[str] = []
+    where: list[_StringLine] = []
+    for index, line in enumerate(parents):
+        if '"' not in line:
+            continue
+        for content_start, content_end in _json_strings(line):
+            before = content_start - 1
+            while before and line[before - 1] in " \t":
+                before -= 1
+            if before and line[before - 1] not in _JSON_BEFORE_STRING:
+                continue
+            if _JSON_AFTER_STRING_RE.match(line, content_end + 1) is None:
+                continue
+            if _JSON_KEY_COLON_RE.match(line, content_end + 1) is not None:
+                continue
+            decoded = _decode_json(line[content_start:content_end])
+            offset = 0
+            for part in decoded.text.splitlines(keepends=True) or [""]:
+                texts.append(part.rstrip(_LINE_BREAKS))
+                where.append(_StringLine(index, decoded, content_start, offset))
+                offset += len(part)
+    return texts, where
+
+
+def _spanning_hits(
+    texts: list[str], narrow_key_names: bool, dialect: str
+) -> dict[int, list[tuple[str, tuple[int, int] | None, str]]]:
+    """``_continued_hits`` and ``_plain_continued_hits`` over ``texts``."""
+    hits = _continued_hits(texts, narrow_key_names, dialect)
+    for index, entries in _plain_continued_hits(texts, narrow_key_names, dialect).items():
+        hits.setdefault(index, []).extend(entries)
+    return hits
+
+
+def _string_hits(
+    lines: list[str], narrow_key_names: bool = False, dialect: str = ""
+) -> dict[int, list[tuple[str, tuple[int, int] | None, str]]]:
+    """The values continued inside JSON strings, by raw line index. Each JSON string is
+    decoded and read as the lines it holds, so a line break escaped inside it
+    (``"... 'password=<a>\\n<b>';"``, #2659) ends a line as a raw one does, and the
+    passes for values that span lines (``_continued_hits``, ``_plain_continued_hits``)
+    read those lines; each hit is placed back on the raw line and offsets it came from.
+    Strings inside strings are read the same way, to ``_STRING_LEVELS`` levels; a
+    credential pair in a string nested deeper is an unplaced hit, so the redaction is
+    incomplete and the file is withheld. Each level is no longer than the one above it,
+    so the cost stays linear in the text."""
+    found: dict[int, list[tuple[str, tuple[int, int] | None, str]]] = {}
+    chain: list[list[_StringLine]] = []
+    parents = lines
+    for level in range(_STRING_LEVELS + 1):
+        if not any(_KEY_WORD_RE.search(line) for line in parents):
+            break
+        texts, where = _string_lines(parents)
+        if not texts:
+            break
+        chain.append(where)
+        if level == _STRING_LEVELS:
+            # Strings nest deeper than the levels read: a pair down there is a value
+            # whose continuation is unknown, so the redaction is incomplete.
+            for index, text in enumerate(texts):
+                for pair in _pairs(text, narrow_key_names, dialect):
+                    raw_index, _span = _to_raw_line(chain, index, None)
+                    found.setdefault(raw_index, []).append((pair.kind, None, pair.key))
+            break
+        starts = [i for i, line in enumerate(where) if line.start == 0] + [len(where)]
+        for lo, hi in zip(starts, starts[1:], strict=False):
+            if hi - lo < 2:
+                continue
+            for index, entries in _spanning_hits(texts[lo:hi], narrow_key_names, dialect).items():
+                for kind, span, key in entries:
+                    raw_index, raw_span = _to_raw_line(chain, lo + index, span)
+                    found.setdefault(raw_index, []).append((kind, raw_span, key))
+        parents = texts
+    return found
+
+
+def _to_raw_line(
+    chain: list[list[_StringLine]], index: int, span: tuple[int, int] | None
+) -> tuple[int, tuple[int, int] | None]:
+    """The raw line and span of ``span`` on line ``index`` of the deepest level read."""
+    for where in reversed(chain):
+        line = where[index]
+        if span is not None:
+            first = line.content_start + line.string.raw(line.start + span[0])
+            span = (first, line.content_start + line.string.raw(line.start + span[1]))
+        index = line.parent
+    return index, span
 
 
 def _table_hits(

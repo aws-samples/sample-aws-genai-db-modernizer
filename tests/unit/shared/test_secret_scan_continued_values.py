@@ -3,9 +3,11 @@
 
 """A credential value continued where the line-by-line reading of #2604 cannot see it.
 
-#2604 masks the later lines of a value that runs on past its raw line. One shape
-went on past something else and kept its second part:
+#2604 masks the later lines of a value that runs on past its raw line. Two shapes
+went on past something else and kept their second part:
 
+- #2659: an escaped line break (``\\n``) inside one JSON string, where the string's
+  text goes on to a new line only once the string is decoded;
 - #2661: a YAML plain value continued on a more indented line (``password: <a>`` then
   ``  <b>``), which YAML reads as one value, ``<a> <b>``.
 
@@ -14,10 +16,12 @@ Every value here is synthetic and built at run time.
 
 from __future__ import annotations
 
+import json
+
 import pytest
 
 from ci.llm import private_scan
-from src.shared.secret_scan import credential_spans
+from src.shared.secret_scan import credential_spans, secret_findings
 from src.tools.sql.redact import scrub_comment
 from tests.unit.tools.sql._timing import assert_linear
 
@@ -45,6 +49,97 @@ def _masked_everywhere(text: str, kept: tuple[str, ...], complete: bool = True) 
         assert out.complete is complete, out.text
         for rest in kept:
             assert rest in out.text, (rest, out.text)
+
+
+# -- #2659: an escaped line break inside one JSON string ------------------------------
+
+
+@pytest.mark.parametrize(
+    ("make", "kept"),
+    [
+        (lambda: json.dumps({"t": "SET @p = 'password=" + _A + "\n" + _B + "';"}), ("';",)),
+        (
+            lambda: json.dumps({"t": "SET @p = 'password=" + _A + "\n" + _B + "';\nSELECT 1;"}),
+            ("';", "SELECT 1;"),
+        ),
+        (
+            lambda: json.dumps({"t": "password: " + _A + "\n  " + _B + "\nuser: app"}),
+            ("user: app",),
+        ),
+        (
+            lambda: json.dumps(
+                {"input": json.dumps({"t": "SET @p = 'password=" + _A + "\r\n" + _B + "';"})}
+            ),
+            ("';",),
+        ),
+        (
+            lambda: json.dumps(
+                {"t": "UPDATE cfg SET v = 'token=" + _A + "\n" + _B + "' WHERE id = 1;"}
+            ),
+            ("' WHERE id = 1;",),
+        ),
+    ],
+    ids=["sql-literal", "then-sql", "yaml-plain", "json-in-json-crlf", "token"],
+)
+def test_an_escaped_line_break_in_one_json_string_keeps_no_part_of_the_value(make, kept) -> None:  # type: ignore[no-untyped-def]
+    """The string's text is read as the lines it decodes to: the part after the escaped
+    line break is masked up to the quote or bracket that closes the value."""
+    text = make()
+    _masked_everywhere(text, kept)
+    assert any(
+        f.startswith("password value") or f.startswith("token value") for f in secret_findings(text)
+    )
+
+
+def test_an_escaped_value_that_never_closes_withholds_the_file() -> None:
+    text = json.dumps({"t": "SET @p = 'password=" + _A + "\n" + _B + "\nmore"})
+    for out in _redactions(text):
+        assert _B not in out.text, out.text
+        assert not out.complete
+    assert _B not in scrub_comment(text)
+
+
+@pytest.mark.passes_on_main  # what must not change: a value that ends with its line
+@pytest.mark.parametrize(
+    "make",
+    [
+        lambda: json.dumps({"t": "DB_PASSWORD=" + _A + "\nOTHER=" + _B}),
+        lambda: json.dumps({"t": "password='" + _A + "'\nuser: " + _B}),
+        lambda: json.dumps({"t": "password: " + _A + "\nuser: " + _B}),
+        lambda: json.dumps({"t": "password=" + _A + "\n" + _B + '"x'}),
+    ],
+    ids=["env-file", "closed-quote", "yaml-sibling", "unquoted-in-the-string"],
+)
+def test_a_value_that_ends_before_an_escaped_line_break_keeps_the_next_line(make) -> None:  # type: ignore[no-untyped-def]
+    text = make()
+    for out in _redactions(text):
+        assert _A not in out.text, out.text
+        assert _B in out.text, out.text
+        assert out.complete, out.text
+
+
+def _nested(text: str, levels: int) -> str:
+    for _ in range(levels):
+        text = json.dumps({"t": text})
+    return text
+
+
+@pytest.mark.parametrize("levels", [1, 2, 3, 4])
+def test_strings_nested_to_the_levels_read_mask_the_value(levels: int) -> None:
+    text = _nested("SET @p = 'password=" + _A + "\n" + _B + "';", levels)
+    for out in _redactions(text):
+        assert _A not in out.text and _B not in out.text, out.text
+        assert out.complete, out.text
+
+
+@pytest.mark.parametrize("levels", [5, 6])
+def test_strings_nested_deeper_than_the_levels_read_withhold_the_file(levels: int) -> None:
+    """Below ``_STRING_LEVELS`` the scan cannot tell where a value goes on, so a pair
+    there makes the CI redaction incomplete (#2675 review)."""
+    text = _nested("SET @p = 'password=" + _A + "\n" + _B + "';", levels)
+    for out in _redactions(text):
+        assert _A not in out.text, out.text
+        assert not out.complete, out.text
 
 
 # -- #2661: a YAML plain value continued on a more indented line ----------------------
@@ -111,6 +206,10 @@ def test_a_yaml_value_that_ends_with_its_line_keeps_the_next_line(text: str) -> 
 # -- cost -------------------------------------------------------------------------------
 
 _SHAPES = {
+    "escaped-lines-in-one-string": lambda n: json.dumps(
+        {"t": "SET @p = 'password=" + _A + "\n" + "\n".join([_B] * n) + "';"}
+    ),
+    "nested-strings": lambda n: json.dumps({"t": json.dumps(["token='" + _A] * n)}),
     "indented-lines": lambda n: "password: " + _A + "\n" + "\n".join(["  " + _B] * n),
     "plain-values": lambda n: "\n".join(["password: " + _A + "\n  " + _B] * n),
 }
