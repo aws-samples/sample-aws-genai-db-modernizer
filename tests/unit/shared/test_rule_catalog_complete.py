@@ -443,13 +443,15 @@ NUMERIC_CONSTANTS: dict[str, tuple[frozenset[str], str]] = {
                 "_MIN_PASSPHRASE_WORDS",
                 "_MIN_MADE_UP_WORD",
                 "_MIN_MADE_UP_LETTERS",
+                "_STRING_LEVELS",
             }
         ),
         "credential scan thresholds, not routing rules: the longest piece of an unquoted "
         "value after a token or API key name that can still be a word of prose (#2179), "
-        "the fewest joined words that can be a passphrase there (#2182), and the "
+        "the fewest joined words that can be a passphrase there (#2182), the "
         "shortest made-up word and the made-up letters a value needs to be a secret "
-        "there (#2634)",
+        "there (#2634), and how many levels of JSON strings inside strings are read "
+        "for a continued value (#2659)",
     ),
     "src/shared/secret_scan_baseline.py": (
         frozenset({"_MAX_WORD_LENGTH"}),

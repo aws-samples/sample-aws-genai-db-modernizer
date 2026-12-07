@@ -47,6 +47,8 @@ _LINEAR_ON_MAIN = {
     "escaped-quotes-in-a-quoted-value": lambda n: "password = '" + (_BS + "'") * n,
     "quotes-after-a-key": lambda n: "password: " + "\"'" * n,
     "many-keys": lambda n: ('"password": "' + _BS + '"x", ') * (n // 16),
+    # A mysqldump-style line, every ``"`` written ``\\"`` (#2675 review).
+    "escaped-double-quotes-in-a-quoted-value": lambda n: "password = '" + (_BS + '"') * n,
 }
 _SHAPES = [pytest.param(make, id=name) for name, make in _RUN_SHAPES.items()] + [
     pytest.param(make, id=name, marks=pytest.mark.passes_on_main)
