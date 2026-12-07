@@ -39,6 +39,7 @@ from src.report.formatting import (
 )
 from src.report.risks import _severity_counts_text, filtered_risks
 from src.report.roadmap import _wave_headline_stats, resolve_migration_waves
+from src.shared.design_quote_frame import split_design_quote
 from src.shared.engine_names import display_engine
 from src.shared.migration_wave_engines import CACHE_FRONT_REFERENCE
 from src.shared.report_facts import build_commit_line
@@ -435,7 +436,9 @@ def test_nothing_is_drawn_outside_the_page(run: PipelineResult) -> None:
 
 def test_nothing_is_cut(run: PipelineResult) -> None:
     """No ellipsis anywhere, and every reason, gate and mitigation is printed in full
-    (less only what names a table)."""
+    (less only what names a table). A mitigation quoting a design's fix prints the
+    quote whole, or one sentence pointing at the engineering report when the quote
+    was cut or names a table (#2655), never the cut text."""
     report = _report(run)
     names = _names(run)
     text = _text(run)
@@ -445,8 +448,13 @@ def test_nothing_is_cut(run: PipelineResult) -> None:
         if gate:
             assert printed(f"Gate before the next wave: {gate}") in text, w["wave"]
     for r in filtered_risks(report):
-        m = without_table_names(r.get("mitigation"), names)
+        raw = str(r.get("mitigation") or "")
+        quoted = split_design_quote(" ".join(raw.split()))
+        m = executive_report.risk_text(raw, names) if quoted else without_table_names(raw, names)
         if m and m not in r.get("description", ""):
+            assert "…" not in m, r["risk_id"]
+            if quoted and quoted[2].endswith("…"):
+                assert "engineering report quotes" in m, r["risk_id"]
             assert printed(f"Mitigation: {m}") in text, r["risk_id"]
     for step in report["risk_assessment"].get("mitigation_strategies") or []:
         kept = without_table_names(step, names)

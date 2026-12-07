@@ -71,7 +71,7 @@ from reportlab.platypus import (
 
 from src.shared import catalog
 from src.shared.decision_headline import decision_readiness_label
-from src.shared.design_text import split_design_quote
+from src.shared.design_quote_frame import split_design_quote
 from src.shared.engine_names import display_engine
 from src.shared.ranking import PIN_RULE_PREDATES_NOTE, report_predates_pin_rule
 from src.shared.report_facts import CACHE_LAYER
@@ -558,7 +558,32 @@ def _names_pattern(names: Iterable[str]) -> re.Pattern[str]:
     parts = [r"(?<![\w$])(?:" + "|".join(alts) + r")(?![\w$])"]
     if plain:
         parts.append(_CONTEXT.format(n="|".join(plain)))
-    return re.compile("|".join(parts), re.IGNORECASE)
+    pattern = re.compile("|".join(parts), re.IGNORECASE)
+    if len(_PLAIN_NAMES) > 64:
+        _PLAIN_NAMES.clear()
+    _PLAIN_NAMES[pattern.pattern] = _plain_names_pattern(plain)
+    return pattern
+
+
+# Each ``_names_pattern``'s plain names matched in any context, keyed by its source:
+# a design quote has lost its backticks and double quotes (``design_quote_text``), the
+# context that makes a plain word an identifier, so ``risk_text`` reads a quote with
+# this one (#2655).
+_PLAIN_NAMES: dict[str, re.Pattern[str] | None] = {}
+
+
+def _plain_names_pattern(plain: list[str]) -> re.Pattern[str] | None:
+    if not plain:
+        return None
+    return re.compile(r"(?<![\w$])(?:" + "|".join(plain) + r")(?![\w$])", re.IGNORECASE)
+
+
+def _quote_names_pattern(names: Iterable[str] | re.Pattern[str] | None) -> re.Pattern[str] | None:
+    """The plain names of ``names`` in any context (``_PLAIN_NAMES``), or None."""
+    if isinstance(names, re.Pattern):
+        return _PLAIN_NAMES.get(names.pattern)
+    plain = [re.escape(n) for n in names or [] if not _DISTINCTIVE.search(n)]
+    return _plain_names_pattern(sorted(set(plain), key=len)[::-1])
 
 
 # Enough of a sentence's end for both end checks (each match is a few characters), so a
@@ -624,25 +649,38 @@ def without_table_names(text: Any, names: Iterable[str] | re.Pattern[str] | None
     return " ".join(kept).strip()
 
 
-_QUOTE_LEAD = re.compile(r"^The (?P<name>.+?) schema design says $")
+_QUOTE_LEAD = re.compile(r"^The (?P<name>.+?) schema design (?P<verb>says|suggests) $")
+# The sentence that stands for a quote this report does not print, by the quote's verb:
+# a description's reason, a mitigation's fix (#2655).
+_QUOTE_POINTER = {
+    "says": "gives a reason the engineering report quotes.",
+    "suggests": "suggests a workaround the engineering report quotes.",
+}
 
 
 def risk_text(body: Any, names: Iterable[str] | re.Pattern[str] | None) -> str:
-    """A risk's text as this report prints it (#2609): ``without_table_names`` of it,
-    except a design's quoted words (``split_design_quote``, found by their frame, never
-    by their text), which stay one sentence. This report prints no identifier, no SQL
-    (#1020) and no cut text, so a quote that holds an identifier or SQL, or was cut to
-    its length, is not quoted here: one sentence says the engineering report quotes it."""
+    """A risk's text or mitigation as this report prints it (#2609, #2655):
+    ``without_table_names`` of it, except a design's quoted words
+    (``split_design_quote``, found by their frame, never by their text), which stay
+    one sentence. This report prints no identifier, no SQL (#1020) and no cut text, so
+    a quote that holds an identifier (a plain table name in any context, since cleaning
+    took its quote marks) or SQL, or was cut to its length, is not quoted here: one
+    sentence says the engineering report quotes it."""
     split = split_design_quote(" ".join(str(body or "").split()))
     if split is None:
         return without_table_names(body, names)
     before, lead, quote, rest = split
     pattern = names if isinstance(names, re.Pattern) else _names_pattern(names or [])
-    hit = any(rx.search(quote) for rx in (_SQL_SHAPE, _SQL_DDL, _SQL_QUOTED, pattern))
+    # A plain table name counts in any context here: cleaning took away the backticks
+    # and double quotes that marked it (#2655).
+    plain = _quote_names_pattern(names)
+    checks = (_SQL_SHAPE, _SQL_DDL, _SQL_QUOTED, pattern, *([plain] if plain else []))
+    hit = any(rx.search(quote) for rx in checks)
     if hit or quote.endswith("…"):
         m = _QUOTE_LEAD.match(lead)
         name = m.group("name") if m else "schema"
-        kept = f"The {name} schema design gives a reason the engineering report quotes."
+        pointer = _QUOTE_POINTER[m.group("verb") if m else "says"]
+        kept = f"The {name} schema design {pointer}"
     else:
         kept = f"{lead}“{quote}”."
     head = without_table_names(before, names) if before.strip() else ""
@@ -1574,7 +1612,8 @@ def card_mitigation(risk: dict[str, Any], names: Any, refs: dict[str, str]) -> s
     if not mitigation:
         return None
     body = _risk_engine_and_body(risk.get("description"))[1]
-    shown = without_table_names(mitigation, names)
+    # #2655: a design's quoted fix stays whole, or one sentence points at it.
+    shown = risk_text(mitigation, names)
     if _repeats(mitigation, body) and shown and _repeats(shown, risk_text(body, names)):
         return None
     rid = str(risk.get("risk_id") or "")

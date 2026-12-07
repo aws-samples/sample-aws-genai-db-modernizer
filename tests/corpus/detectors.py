@@ -628,6 +628,12 @@ NOT_OTHER_SQL_HEURISTICS: dict[str, str] = {
         "builds without_table_names' identifier pattern, registered"
     ),
     "src/report/executive_report.py:_sentences": "a helper of without_table_names, registered",
+    "src/report/executive_report.py:_plain_names_pattern": (
+        "builds risk_text's plain-name pattern for a quote, registered through risk_text"
+    ),
+    "src/report/executive_report.py:_quote_names_pattern": (
+        "looks up risk_text's plain-name pattern for a quote, registered through risk_text"
+    ),
     "src/report/executive_report.py:_date": "reads the report's date",
     "src/assessment/cut.py:_view_tables": "reads a collected view definition's tables",
     "src/assessment/cut.py:_bracket_name": "a helper of foreign_syntax, registered",

@@ -18,6 +18,7 @@ import pytest
 
 from src.agents.referee.synthesis_data import EngineArtifacts, SynthesisData
 from src.agents.referee.synthesis_report import build_risk_assessment
+from src.shared.design_text import design_quote_sentence
 
 # Real DynamoDB unsupported patterns from the wordpress UI-mode run (RISK-001, RISK-005).
 _COUNT_QID = "q-postmeta-count"
@@ -112,7 +113,11 @@ class TestDynamoDBUnsupportedPatterns:
         risks = self._risks()
         assert len(risks) == 2
         for risk, pattern in zip(risks, _DYNAMODB_UNSUPPORTED, strict=True):
-            assert risk["mitigation"] == pattern["recommendation"]
+            # #2655: checked facts, then the design's fix as a labelled quote.
+            assert risk["mitigation"] == (
+                "Rewrite this query for DynamoDB or route it to an engine that serves it. "
+                + design_quote_sentence("DynamoDB", str(pattern["recommendation"]), "suggests")
+            )
             assert pattern["recommendation"] not in risk["description"]
             _assert_distinct(risk)
 
@@ -171,7 +176,10 @@ class TestReasonAndWorkaroundPatterns:
             f"“{str(pattern['reason']).rstrip('.')}”. ElastiCache has no native "
             "equivalent for this query."
         )
-        assert risk["mitigation"] == pattern["workaround"]
+        assert risk["mitigation"] == (
+            "Rewrite this query for ElastiCache or route it to an engine that serves it. "
+            f"The ElastiCache schema design suggests “{str(pattern['workaround']).rstrip('.')}”."
+        )
 
     def test_workaround_equal_to_reason_leaves_no_mitigation(self) -> None:
         out = build_risk_assessment(

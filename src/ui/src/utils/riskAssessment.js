@@ -63,10 +63,19 @@ const TITLE_MAX = 140;
 export function riskTitle(risk) {
   const whole = String(risk?.description ?? '');
   const text = whole.replace(/^\[[^\]]*\]\s*/, '').replace(/\s+/g, ' ').trim();
-  // A design's quoted words (#2609, `design_quote_text` in src/shared/design_text.py) hold
-  // no sentence end, so the first sentence never stops inside the quote.
-  const sentence = /^(.+?[.!?])(?:\s|$)/.exec(text);
-  const first = sentence ? sentence[1] : text;
+  // The first sentence never stops inside a design's quoted words (#2609, #2655:
+  // `design_quote_text` in src/shared/design_text.py keeps an abbreviation's full stop).
+  let first = text;
+  let open = false;
+  for (let i = 1; i < text.length; i += 1) {
+    const c = text[i - 1];
+    if (c === '\u201c') open = true;
+    else if (c === '\u201d') open = false;
+    else if (!open && '.!?'.includes(c) && text[i] === ' ') {
+      first = text.slice(0, i);
+      break;
+    }
+  }
   if (first.length <= TITLE_MAX) return first;
   const cut = first.slice(0, TITLE_MAX);
   const space = cut.lastIndexOf(' ');

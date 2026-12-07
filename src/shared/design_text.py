@@ -17,6 +17,7 @@ import unicodedata
 from collections.abc import Mapping
 from typing import Any
 
+from src.shared.design_quote_frame import DESIGN_QUOTE_VERBS
 from src.shared.engine_names import (
     ENGINE_DISPLAY_NAMES,
     canonical_engine_id,
@@ -43,8 +44,11 @@ _REVIEW_MARKER_RE = re.compile(
     r"\[\s*(?:PE|review)\b[^\]]{0,25}\]\s*(?:note:\s*)?|\b(?:PE|review)\s+note:\s*",
     re.IGNORECASE,
 )
-# A sentence end inside a quote: the quote stays one sentence for every splitter.
-_INNER_SENTENCE_END = re.compile(r"[.!?]+(?=\s)")
+# A sentence end inside a quote: the quote stays one sentence for every splitter. An
+# abbreviation's full stop ("e.g.", "i.e.", "etc.", "vs.") is not one (#2655).
+_INNER_SENTENCE_END = re.compile(
+    r"(?<!\be\.g)(?<!\bi\.e)(?<!\betc)(?<!\bvs)(?<!\bcf)[.!?]+(?=\s)", re.IGNORECASE
+)
 
 
 def design_quote_text(
@@ -72,27 +76,13 @@ def design_quote_text(
     return one[: cap - 1].rstrip() + "…"
 
 
-def design_quote_sentence(name: str, text: str) -> str:
-    """``The <name> schema design says “<quote>”.``, or "" when nothing is left to quote
-    (``design_quote_text``). Read back with ``split_design_quote``."""
+def design_quote_sentence(name: str, text: str, verb: str = "says") -> str:
+    """``The <name> schema design <verb> “<quote>”.``, or "" when nothing is left to
+    quote (``design_quote_text``). Read back with ``split_design_quote``."""
+    if verb not in DESIGN_QUOTE_VERBS:
+        raise ValueError(f"unknown design quote verb: {verb!r}")
     quote = design_quote_text(text)
-    return f"The {name} schema design says “{quote}”." if quote else ""
-
-
-_DESIGN_QUOTE_RE = re.compile(
-    r"(?P<lead>(?<![^\s:])The [^“”]{1,60}? schema design says )“(?P<quote>[^“”]*)”\.(?=\s|$)"
-)
-
-
-def split_design_quote(text: str) -> tuple[str, str, str, str] | None:
-    """``(before, lead, quote, after)`` for a text holding a ``design_quote_sentence``
-    (an unsupported pattern's risk puts its label before it), or ``None``. The quote
-    holds no quote mark of its own, so the frame is found by its structure: a renderer
-    that splits sentences keeps the quote whole."""
-    m = _DESIGN_QUOTE_RE.search(text)
-    if m is None:
-        return None
-    return text[: m.start()], m.group("lead"), m.group("quote"), text[m.end() :].strip()
+    return f"The {name} schema design {verb} “{quote}”." if quote else ""
 
 
 def unsupported_pattern_detail(up: Mapping[str, Any]) -> str:
