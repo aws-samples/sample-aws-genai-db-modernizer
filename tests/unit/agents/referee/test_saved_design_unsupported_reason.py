@@ -197,10 +197,12 @@ def test_a_long_workaround_equal_to_the_reason_is_no_mitigation() -> None:
     assert _risk("elasticache", reason, workaround=reason)["mitigation"] is None
 
 
-@pytest.mark.passes_on_main
 def test_a_workaround_of_its_own_stays_the_mitigation() -> None:
     risk = _risk("elasticache", "No join support.", workaround="Join in the application.")
-    assert risk["mitigation"] == "Join in the application."
+    assert risk["mitigation"] == (
+        "Rewrite this query for ElastiCache or route it to an engine that serves it. The "
+        "ElastiCache schema design suggests “Join in the application”."
+    )
 
 
 # The PR's own Evidence example, a real ElastiCache unsupported pattern (wordpress run).

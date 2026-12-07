@@ -36,6 +36,7 @@ from src.agents.referee.schema_fields import field_list
 from src.agents.referee.summary_input_budget import TOTAL_FIELD_NAMES
 from src.agents.referee.table_resolution import TableNameResolver
 from src.shared.cache_engines import CACHE_ENGINES
+from src.shared.design_quote_frame import split_design_quote
 from src.shared.engine_names import display_engine
 from src.shared.prose_style import find_style_hits
 from src.shared.risk_severity import count_by_severity
@@ -479,6 +480,57 @@ def _drop_recommendations(
     return tag, " ".join(kept), kept != sentences
 
 
+# Short names a design's quoted text may use for an engine, read only inside a quote,
+# where grounding fails closed (#2655): a quote naming a removed engine in any form is
+# dropped whole. ``ES`` and ``DDB`` are matched in capitals only.
+_QUOTE_SHORT_NAMES: dict[str, re.Pattern[str]] = {
+    "opensearch": re.compile(r"\b(?-i:ES)\b|\bAOSS?\b", re.IGNORECASE),
+    "documentdb": re.compile(r"\bdoc[\s_-]?db\b|\bmongo\b", re.IGNORECASE),
+    "elasticache": re.compile(r"\bmemcached?\b", re.IGNORECASE),
+    "dynamodb": re.compile(r"\b(?-i:DDB)\b", re.IGNORECASE),
+}
+
+
+def _quote_names_eliminated(quote: str, eliminated: dict[str, str | None]) -> list[str]:
+    """The removed engines a quoted design text names, by any name it may use: the
+    engine patterns (any case, ``Elasticsearch``, ``Amazon OpenSearch Service``) and
+    the short names in ``_QUOTE_SHORT_NAMES``. A mention is enough, whatever cue is
+    around it (a parenthesis, "such as", "We recommend", "Recommended approach:")."""
+    named = _named_eliminated(quote, eliminated)
+    for engine, pattern in _QUOTE_SHORT_NAMES.items():
+        if engine in eliminated and engine not in named and pattern.search(quote):
+            named.append(engine)
+    return named
+
+
+def _quoted_eliminated(text: str, eliminated: dict[str, str | None]) -> list[str]:
+    """``_quote_names_eliminated`` of the design quote in ``text``, or [] with none."""
+    split = split_design_quote(text)
+    return _quote_names_eliminated(split[2], eliminated) if split else []
+
+
+def _drop_quoted_recommendations(
+    text: str, eliminated: dict[str, str | None]
+) -> tuple[str, str, bool, bool]:
+    """``_drop_recommendations`` (pruning) of a mitigation that may quote a design's
+    fix (#2655, ``design_text.design_quote_sentence``), and whether the quote went.
+
+    A quote is the design's words, so it is never rewritten: one that names a removed
+    engine in any form (``_quote_names_eliminated``) is dropped whole with its frame,
+    as main replaced such a fix with the re-plan text. The fact-built text around it
+    stays unless it names a removed engine itself."""
+    split = split_design_quote(text)
+    if split is None or not _quote_names_eliminated(split[2], eliminated):
+        tag, body, changed = _drop_recommendations(text, eliminated, prune=True)
+        return tag, body, changed, False
+    before, _, _, after = split
+    tag_match = _ENGINE_TAG.match(before.strip())
+    tag = tag_match.group(1) if tag_match else ""
+    rest = (before.strip()[len(tag) :] + " " + after).strip()
+    kept = [x for x in split_sentences(rest) if x and not _named_eliminated(x, eliminated)]
+    return tag, " ".join(kept), True, True
+
+
 def _risk_engine(risk: dict) -> str | None:
     m = re.match(r"^\[([^\]]+)\]", risk.get("description") or "")
     return m.group(1) if m else None
@@ -547,6 +599,7 @@ def ground_risks(
         description = risk.get("description") or ""
         mitigation = risk.get("mitigation")
         named = _named_eliminated(f"{description} {mitigation or ''}", eliminated)
+        named = named or _quoted_eliminated(mitigation or "", eliminated)
         if not named:
             grounded.append(risk)
             continue
@@ -566,8 +619,16 @@ def ground_risks(
             )
 
         if mitigation:
-            tag, body, changed = _drop_recommendations(mitigation, eliminated, prune=True)
-            if changed:
+            tag, body, changed, quote_dropped = _drop_quoted_recommendations(mitigation, eliminated)
+            if quote_dropped:
+                # #2655: the design's quoted fix named a removed engine, so it goes whole;
+                # the re-plan text follows the fact-built sentence it kept.
+                replan = _replan(own, absorber, list(risk.get("query_ids") or []), query_engine)
+                mitigation = " ".join(x for x in (tag + body if body else "", replan) if x)
+                notes.append(
+                    f"Mitigation's quoted design text dropped; it named {display_name(engine)}."
+                )
+            elif changed:
                 if body:
                     mitigation = tag + body
                     notes.append(

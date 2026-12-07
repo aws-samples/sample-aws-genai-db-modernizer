@@ -101,7 +101,11 @@ class TestUnsupportedPatternRisksCarryRealText:
         risk = out["risks"][0]
         assert "aggregation" in risk["description"]
         assert "COUNT(*) on wp_postmeta" not in risk["description"]
-        assert risk["mitigation"] == "COUNT(*) on wp_postmeta: run a Query with Select=COUNT."
+        assert risk["mitigation"] == (
+            "Rewrite this query for DynamoDB or route it to an engine that serves it. The "
+            "DynamoDB schema design suggests “COUNT(*) on wp_postmeta: run a Query with "
+            "Select=COUNT”."
+        )
 
     def test_mixed_engines_all_twelve_risks_have_real_text(self) -> None:
         """The full evidence shape: dynamodb (5) + elasticache (3) unsupported

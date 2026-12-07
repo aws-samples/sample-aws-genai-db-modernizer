@@ -208,13 +208,18 @@ class TestEliminatedEngineNeverATarget:
         assert complementary and "Aurora MySQL" in complementary[0]
 
     def test_description_states_the_problem_mitigation_filtered(self, result) -> None:
-        # The description states the problem, not the fix (#252); the mitigation loses
-        # only the sentence recommending the eliminated engine.
+        # The description states the problem, not the fix (#252). The design's quoted fix
+        # names the eliminated engine, so it goes whole and the re-plan text follows the
+        # fact-built sentence (#2655).
         risk = self._risk(result, "text search")
         assert risk["description"] == (
             "[dynamodb] text search: DynamoDB has no native equivalent for this pattern."
         )
-        assert risk["mitigation"] == "Keep exact order-id lookups on the base table."
+        assert risk["mitigation"] == (
+            "Rewrite this pattern for DynamoDB or route it to an engine that serves it. "
+            "Re-plan this on DynamoDB or Aurora MySQL; the original recommendation named an "
+            "engine that was removed."
+        )
         assert "grounding_note" in risk
 
     def test_description_does_not_repeat_the_eliminated_engine_recommendation(self, result) -> None:
@@ -228,6 +233,7 @@ class TestEliminatedEngineNeverATarget:
         # q-orders stays on DynamoDB, so "handle this on Aurora MySQL" would be false.
         risk = self._risk(result, "aggregation")
         assert risk["mitigation"] == (
+            "Rewrite this query for DynamoDB or route it to an engine that serves it. "
             "Re-plan this on DynamoDB or Aurora MySQL; the original recommendation named an "
             "engine that was removed."
         )
@@ -235,6 +241,7 @@ class TestEliminatedEngineNeverATarget:
     def test_absorber_named_when_the_queries_moved_there(self, result) -> None:
         risk = self._risk(result, "full text")
         assert risk["mitigation"] == (
+            "Rewrite this query for DynamoDB or route it to an engine that serves it. "
             "Handle this on Aurora MySQL, where the assignment now routes these queries."
         )
 

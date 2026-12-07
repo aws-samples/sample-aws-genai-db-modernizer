@@ -257,7 +257,11 @@ class TestDedupDowngradeIsGatedOnTheEntrysOwnCategory:
         result = build_risk_assessment(data)
         join_risk = next(r for r in result["risks"] if r["query_ids"] == [dedup_id])
         assert join_risk["severity"] == "MEDIUM"
-        assert join_risk["mitigation"] == "Needs OpenSearch for multi-table joins, not aggregation."
+        assert join_risk["mitigation"] == (
+            "Rewrite this query for DynamoDB or route it to an engine that serves it. The "
+            "DynamoDB schema design suggests “Needs OpenSearch for multi-table joins, not "
+            "aggregation”."
+        )
 
     def test_elasticache_like_pattern_entry_with_a_dedup_only_query_stays_medium(self) -> None:
         data = _data()

@@ -1839,7 +1839,7 @@ def build_risk_assessment(
                     "description": f"[{engine}] {unsupported_pattern_label(up)}: "
                     f"{_unsupported_pattern_problem(engine, up, query_text)}",
                     "affected_tables": tables,
-                    "mitigation": _unsupported_pattern_fix(up),
+                    "mitigation": _unsupported_pattern_fix(engine, up),
                     "query_ids": sorted(pattern_ids),
                 }
             )
@@ -2017,7 +2017,8 @@ def _unsupported_pattern_problem(engine: str, up: dict, query_text: dict[str, st
     (``design_quote_sentence``: one sentence, cleaned and capped), and a deliverable
     that splits sentences or leaves SQL out finds it by its frame
     (``split_design_quote``). The dynamodb contract carries only ``pattern_type`` and
-    ``recommendation``, the fix, which is the risk's mitigation.
+    ``recommendation``, the fix, which the risk's mitigation quotes
+    (``_unsupported_pattern_fix``).
     """
     ids = unsupported_pattern_ids(up)
     # Only the collected SQL is quoted (#2280): OpenSearch's own ``source_query`` copy
@@ -2033,14 +2034,32 @@ def _unsupported_pattern_problem(engine: str, up: dict, query_text: dict[str, st
     return f"{quoted} {facts}" if quoted else facts
 
 
-def _unsupported_pattern_fix(up: dict) -> str | None:
-    """An unsupported pattern's mitigation, or None when, cleaned as a quote is
-    (``design_quote_text``, uncut), it repeats the reason the description quotes."""
+def _unsupported_pattern_fix(engine: str, up: dict) -> str | None:
+    """An unsupported pattern's mitigation (#2655), or None when the design gives no fix
+    or, cleaned as a quote is (``design_quote_text``, uncut), its fix repeats the reason
+    the description quotes.
+
+    Stated from the checked facts: the engine and the number of the pattern's queries.
+    The ``recommendation`` or ``workaround`` a design gives is the design's own text, so
+    it follows as the design's words (``design_quote_sentence`` with ``suggests``: one
+    sentence, cleaned and capped), as the description quotes the reason (#2609)."""
     fix = unsupported_pattern_mitigation(up)
     reason = design_quote_text(str(up.get("reason") or ""), cap=None)
-    if fix and reason and design_quote_text(fix, cap=None) == reason:
+    if not fix or (reason and design_quote_text(fix, cap=None) == reason):
         return None
-    return fix
+    quoted = design_quote_sentence(display_name(engine), fix, "suggests")
+    if not quoted:
+        return None
+    n = len(unsupported_pattern_ids(up))
+    if n > 1:
+        subject, pronoun = f"these {n} queries", "them"
+    else:
+        subject, pronoun = ("this query" if n else "this pattern"), "it"
+    facts = (
+        f"Rewrite {subject} for {display_name(engine)} or route {pronoun} to an engine "
+        f"that serves {pronoun}."
+    )
+    return f"{facts} {quoted}"
 
 
 def _without_repeated_mitigation(risk: dict) -> dict:

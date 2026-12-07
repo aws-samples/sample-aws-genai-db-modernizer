@@ -355,7 +355,10 @@ ENGINE_OR_PATTERN_TABLES: dict[str, tuple[frozenset[str], str]] = {
     "src/tools/schema/design_metrics.py": (frozenset({"METRIC_ENGINES"}), _PLUMBING),
     "src/agents/referee/migration_wave_builders.py": (frozenset({"_ALREADY_AURORA"}), _WORDING),
     "src/agents/referee/reality_check_summary.py": (frozenset({"_ENGINE_ALIASES"}), _WORDING),
-    "src/agents/referee/synthesis_grounding.py": (frozenset({"_ENGINE_PATTERNS"}), _WORDING),
+    "src/agents/referee/synthesis_grounding.py": (
+        frozenset({"_ENGINE_PATTERNS", "_QUOTE_SHORT_NAMES"}),
+        _WORDING,
+    ),
     "src/agents/referee/synthesis_report.py": (
         frozenset(
             {

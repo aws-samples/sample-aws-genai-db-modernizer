@@ -168,6 +168,12 @@ describe('severity labels and risk titles (#2322)', () => {
     expect(title.split('\u201c').length).toBe(title.split('\u201d').length);
   });
 
+  it('never ends the first sentence inside a design quote (#2655)', () => {
+    const quote = 'The OpenSearch schema design says \u201cNo index, e.g. on email; Use the app\u201d.';
+    expect(riskTitle({ description: `[opensearch] unsupported pattern: ${quote} OpenSearch has no native equivalent.` }))
+      .toBe(`unsupported pattern: ${quote}`);
+  });
+
   it('keys a risk by its id, else by severity and place', () => {
     expect(riskKey('HIGH', { risk_id: 'R-1' }, 3)).toBe('risk-R-1');
     expect(riskKey('HIGH', {}, 3)).toBe('risk-HIGH-3');
