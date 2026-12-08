@@ -987,6 +987,19 @@ PROSE_DETECTORS: tuple[ProseDetector, ...] = (
         },
     ),
     ProseDetector(
+        f"{_GROUNDING}:check_summary_cutover",
+        lambda text: bool(synthesis_grounding.check_summary_cutover(text)),
+        # #2665: none of the corpus's prose says anything about the cutover.
+        expect={
+            "negation": False,
+            "numeric_ranges": False,
+            "identifier_colon": False,
+            "quoted_engine_id": False,
+            "risk_and_wave_claims": False,
+            "negated_attribution": False,
+        },
+    ),
+    ProseDetector(
         f"{_GROUNDING}:check_summary_wave_order",
         lambda text: _flagged(synthesis_grounding.check_summary_wave_order(text, _WAVES)),
         expect={

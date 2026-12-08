@@ -4,11 +4,12 @@
 """Cutover advice and readiness claims in model-written design text: the one rule (#2107, #2197).
 
 The modernizer gives no cutover advice: where the cutover comes up, the text says only
-``CUTOVER_MESSAGE``. Model-written design rationale and review text (a designer's
-trade-off, an access pattern's description, a PE review) speaks of data, not of the
-move, so only these phrases count there: cutover timing, "safe to cut over", the
-replication-finished phrases, and "in sync", "proven" or "ready" as a claim about the
-move (``cutover_claims``).
+``CUTOVER_MESSAGE``. ``MODEL_TEXT_BANNED`` is the one list of phrases the deliverables never
+use, and model text is checked against every one of them (#2665): a designer's risk text
+reaches the reports outside their design sections, where the deliverables guard checks it.
+Model-written design rationale and review text (a designer's trade-off, an access pattern's
+description, a PE review) speaks of data, not of the move, so "in sync", "proven" and
+"ready" count there only as a claim about the move (``cutover_claims``).
 
 Decommissioning the source database is the customer's too (#2265): the only text about it,
 in any text, is ``DECOMMISSION_MESSAGE``. Any other "decommission", or retiring, shutting
@@ -18,7 +19,7 @@ Two places use it: the shared schema-design prose pass
 (``synthesis_prose.clean_schema_design_prose``), which sends a field with a claim back to
 its deterministic sentence, and the deliverables guard
 (``tests/unit/docs/test_no_cutover_advice.py``, ``tests/e2e/test_no_cutover_advice.py``),
-which adds the stricter words it checks in the modernizer's own text.
+which checks the same list, strictly, in the modernizer's own text.
 """
 
 from __future__ import annotations
@@ -32,11 +33,11 @@ from src.shared.cutover_message import DECOMMISSION_MESSAGE
 # designer skill says it after the rule, word for word
 # (``tests/unit/agents/referee/test_cutover_advice_in_model_prose.py``).
 CUTOVER_FALLBACK_RULE = (
-    "Synthesis swaps a field that says when to cut over, that advises on decommissioning, "
-    "or that uses readiness wording, for a short deterministic sentence."
+    "Synthesis swaps a field that says when to cut over, that advises on decommissioning or on "
+    "stopping writes, or that uses readiness wording, for a short deterministic sentence."
 )
 
-#: Each phrase model design text never uses, by label.
+#: Each phrase the deliverables never use, by label, in model text too (#2665).
 MODEL_TEXT_BANNED: dict[str, str] = {
     "caught up": r"\b(?:caught|catch(?:es|ing)?)[ _-]?up\b",
     "in sync": r"\bin\s+sync\b",  # RDS's own apply status `in-sync` is a status value, not a claim
@@ -55,6 +56,36 @@ MODEL_TEXT_BANNED: dict[str, str] = {
     r"|\b(?:retir(?:e|es|ed|ing)|shut(?:s|ting)?\s+down|turn(?:s|ed|ing)?\s+off|"
     r"switch(?:es|ed|ing)?\s+off)\s+(?:the\s+|your\s+|their\s+)?"
     r"(?:legacy\s+|old\s+|original\s+)?(?:\w+\s+)?source\b",
+    # #2665: stopping, pausing or freezing writes as a step of the move is cutover advice:
+    # writes to something ("stop writes to the source", "stops writing to MySQL"), on a
+    # database, engine or table, during the move, or the clause ends there ("Stop all
+    # writes."). What a design says it no longer writes ("stops writing topic_id on
+    # UpdateItem"), a failover's pause ("stops writing for about 30 seconds") and an
+    # engine's own behaviour ("Valkey stops writes once memory is full", "stops writes on a
+    # hot partition") are not advice.
+    "stop writes": r"\b(?:stop|stops|stopped|stopping|pause|pauses|paused|pausing|freeze|"
+    r"freezes|freezing|froze)\s+(?:(?:the|your|all|its|their|any)\s+)?"
+    r"(?:applications?'?s?'?\s+)?writ(?:es|ing)\b"
+    r"(?=\s+(?:to|into)\b"
+    r"|\s+(?:on|in|at|against|from)\s+(?:(?:the|your|its|their|every|each)\s+)?"
+    r"(?:[\w'-]+\s+){0,2}?(?:source|databases?|db|engines?|primary|target|tables?|"
+    r"clusters?|instances?|servers?|applications?|apps?|mysql|mariadb|postgres(?:ql)?|"
+    r"aurora|sql\s+server|oracle)\b"
+    r"|\s+(?:during|before|until|while|for|throughout|ahead\s+of)\s+"
+    r"(?:(?:the|your|its|their|a|each)\s+)?(?:[\w-]+\s+)?(?:move|moves|cut\s*over|"
+    r"migration|switch|switchover|copy|load|wave|step|backfill)\b"
+    r"|\s*(?:[.,;:!?)]|$)|\s+(?:and|then)\b)",
+    "freeze writes": r"\bwrite[ -]freeze\b",
+    # #2113: the triggers-enable scripts are not cutover scripts, and #1948's names for them
+    # stay only as pinned legacy aliases (the guard's LEGACY_ALIASES).
+    "cutover script": r"\bcutover[\s_-]+scripts?\b",
+    "old trigger script name": r"\bcutover[\s_-]+(?:routines?|check|resume)\b|\bcutover\.md\b",
+    # #2434: a condition the cutover waits on ("its cutover waits until ...", "each wave cuts
+    # over only once its gate passes"), and "safe" as a claim about approving or moving.
+    "cutover condition": r"\bcut\s*over\s+(?:waits?|happens?|starts?|follows?|proceeds?)\b"
+    r"|\bcuts?\s+over\s+(?:only\s+)?(?:once|when|after|until|if)\b|\bcuts?\s+over\s+only\b",
+    "safe to approve": r"\bsafe\s+to\s+(?:approve|start|begin|proceed|move|switch|migrate|go|cut)\b"
+    r"|\b(?:wave|move|step|plan|migration|target)\s+is\s+(?:now\s+)?safe\b",
 }
 MODEL_TEXT_LABELS: tuple[str, ...] = tuple(MODEL_TEXT_BANNED)
 

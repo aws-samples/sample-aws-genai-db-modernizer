@@ -31,6 +31,7 @@ import re
 
 from src.agents.referee.reality_check_writes import result_write_ownership
 from src.shared import catalog
+from src.shared.cutover_wording import cutover_claims
 from src.shared.engine_names import display_engine
 from src.shared.progress import say
 from src.shared.prose_style import collector_identifiers, find_style_hits, replace_dashes
@@ -562,6 +563,11 @@ def finalize_executive_summary(result: dict, eliminated: set[str] | None = None)
             "The summary used wording outside the report's plain-language style: "
             + ", ".join(hits),
         ]
+    # #2665: a phrase the deliverables never use about the cutover (cutover_claims, the
+    # list the schema-design prose pass applies) is a finding too.
+    cutover = sorted({f'"{c.label}"' for c in cutover_claims(summary_text)})
+    if cutover:
+        findings = [*findings, "The summary gave cutover advice: " + ", ".join(cutover)]
     result["executive_summary_validation_warnings"] = findings
     if findings:
         for finding in findings:

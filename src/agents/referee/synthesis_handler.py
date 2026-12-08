@@ -52,6 +52,7 @@ from src.agents.referee.synthesis_data import SynthesisData, load_synthesis_data
 from src.agents.referee.synthesis_grounding import (
     build_effective_architecture,
     build_fallback_summary,
+    check_summary_cutover,
     check_summary_grounding,
     check_summary_internal_leaks,
     check_summary_no_move_wave,
@@ -977,11 +978,12 @@ def apply_synthesis_llm_output(
     effective assignment (``check_summary_grounding``), against this codebase's own
     internal field names (``check_summary_internal_leaks``), against the deterministic
     wave order (``check_summary_wave_order``, #393), and against ``risk_assessment``'s
-    own risk counts and severities (``check_summary_risk_counts``, #536). It is used
+    own risk counts and severities (``check_summary_risk_counts``, #536), and against the
+    deliverables' cutover wording (``check_summary_cutover``, #2665). It is used
     unless a check finds a high-confidence problem (a table named under an engine none
     of whose in-scope queries touch it, an internal field name, a stated migration
     order that contradicts ``migration_waves``, or a stated risk count/severity that
-    contradicts ``risk_assessment``); lower-confidence findings are only recorded. On
+    contradicts ``risk_assessment``, or cutover advice); lower-confidence findings are only recorded. On
     rejection: ``executive_summary`` stays
     deterministic, and the LLM text plus the warnings are kept for audit in
     ``summary_llm`` / ``summary_validation_warnings`` (#205). ``summary_source``
@@ -1046,6 +1048,9 @@ def apply_synthesis_llm_output(
     # left after the dash replacement (filler, hedges, "not just ... but",
     # all-caps severity labels) sends the summary back to the deterministic text.
     findings = findings + check_summary_style(summary_text, identifiers)
+    # #2665: the cutover is the customer's; a phrase the deliverables never use (stopping
+    # writes, cutover timing, readiness claims) sends the summary back too.
+    findings = findings + check_summary_cutover(summary_text)
     # #1403: a sixth -- the executive structure: the projected cost as the facts state it,
     # the overall risk level, a decision sentence, no saving claimed without a source
     # cost, and the word budget.
