@@ -160,7 +160,7 @@ Three fixture layers under `tests/fixtures/`, reused across engines:
 
 ## Markers and the pre-merge check
 
-- A `tests/e2e` test that holds only for the no-model pipeline run needs `@pytest.mark.deterministic`; otherwise `e2e-llm` fails on `--fail-on-skip` (`tests/unit/ci/test_e2e_deterministic_markers.py` enforces it).
+- A `tests/e2e` test that holds only for the no-model pipeline run needs `@pytest.mark.deterministic`; otherwise `e2e-llm` fails on `--fail-on-skip` (`tests/unit/ci/test_e2e_deterministic_markers.py` enforces it). A test that never reads the model run's job, only its own deterministic runs, may carry the marker too, so the paid e2e-llm report step leaves it out. <!-- claim: tests/unit/ci/test_e2e_deterministic_markers.py::test_the_ui_step_runs_test_ui_without_deselecting_deterministic_tests -->
 - Every new test should fail on main's code. `./ci/pre_merge.sh` runs the branch's new and changed tests against `origin/main` and lists the ones that pass there; mark a test that guards behaviour main already has `@pytest.mark.passes_on_main`.
 - Run `./ci/pre_merge.sh` before asking for review (AGENTS.md, "Which test tier for which change").
 

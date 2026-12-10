@@ -12,6 +12,8 @@ from __future__ import annotations
 import json
 import re
 
+import pytest
+
 from tests.e2e.pipeline import REPO, PipelineResult
 
 FORMAT = REPO / "src" / "ui" / "src" / "utils" / "format.js"
@@ -36,6 +38,9 @@ def test_the_results_page_shows_eight_characters() -> None:
     assert _ui_width() == 8
 
 
+# Reads its own deterministic discourse run, never the model run's job, so the
+# headless e2e-llm run skips it; the deterministic e2e shards run it (#2667).
+@pytest.mark.deterministic
 def test_discourse_close_call_short_ids_are_unique(discourse_run: PipelineResult) -> None:
     ids = sorted(set(_listed_ids(discourse_run)))
     width = _ui_width()
@@ -47,6 +52,9 @@ def test_discourse_close_call_short_ids_are_unique(discourse_run: PipelineResult
         shorts[short] = qid
 
 
+# Reads its own deterministic discourse run, never the model run's job, so the
+# headless e2e-llm run skips it; the deterministic e2e shards run it (#2667).
+@pytest.mark.deterministic
 def test_five_characters_would_collide_on_discourse(discourse_run: PipelineResult) -> None:
     """The negative case: the width is not arbitrary, 5 does collide on this sample."""
     ids = sorted(set(_listed_ids(discourse_run)))
