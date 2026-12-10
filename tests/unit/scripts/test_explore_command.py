@@ -110,3 +110,20 @@ def test_explore_reports_an_unknown_value_as_not_found_not_as_no_rows() -> None:
     flat = _flat()
     assert "is not a known table on this assessment's graph" in flat
     assert "never that nothing matched" in flat
+
+
+def test_explore_reads_cut_lists_and_pages_with_the_clis_own_flags() -> None:
+    """#2666: a long answer is printed in part; the command says how to read the counts
+    and get the rest, with flags the CLI has."""
+    flat = _flat()
+    assert "`<column>_total`" in flat and "exact length" in flat
+    n = graph_query.LIST_ITEMS_SHOWN
+    assert f"A list of more than {n} items shows its first {n} items" in flat
+    assert f"A text of more than {graph_query.TEXT_CHARS_SHOWN:,} characters" in flat
+    assert "give `row_count` as the total" in flat
+    assert "`--offset <next_offset>`" in flat and "`--expand <column>`" in flat
+    assert "give `<column>_total` as its count" in flat
+    args = graph_query._parser().parse_args(
+        ["run", "e", "--job-id", "j", "--offset", "3", "--expand", "c"]
+    )
+    assert (args.offset, args.expand) == (3, "c")

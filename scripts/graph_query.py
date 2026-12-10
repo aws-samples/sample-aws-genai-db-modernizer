@@ -11,7 +11,8 @@ Usage:
     uv run python scripts/graph_query.py list
     uv run python scripts/graph_query.py params <id> [--job-id <job>]
     uv run python scripts/graph_query.py run <id> --job-id <job> [--param name=value ...]
-        [--db <db>] [--artifact-root <dir>] [--format json|md]
+        [--offset <n>] [--expand <column>] [--db <db>] [--artifact-root <dir>]
+        [--format json|md]
 
 Each command prints one compact JSON line (``--format md`` prints Markdown);
 errors, usage errors included, print ``{"status": "error", "message": ...}``
@@ -27,6 +28,20 @@ writes the file the API serves (``src/graph/job_graph.py``). The copy is
 removed when a later run finds the API's graph current again. On Windows the
 script always uses its own copy (reading the API's file while the API replaces
 it needs POSIX rename semantics).
+
+``run`` and ``params`` fit their line to ``MAX_OUTPUT_CHARS`` (#2666), the part of a
+Claude Code session's inline output limit they may take: a longer output is saved to a
+file a headless ``/explore`` session cannot read. ``run`` prints a list cell of more
+than ``LIST_ITEMS_SHOWN`` items as its first items plus ``<column>_total``, the exact
+length, a text of more than ``TEXT_CHARS_SHOWN`` characters as its first characters
+plus ``<column>_chars``, and as many rows from ``--offset`` (default 0) as fit. A page
+holds at least one row, so a row still over the bound after those cuts prints whole;
+``tests/graph/test_graph_query_output_size.py`` measures every page on the largest
+saved job. ``row_count`` is always the whole result's, and ``more`` says how to get
+the rest: ``--offset <next_offset>`` for the next rows, ``--expand <column>`` for one
+row per item of a list column. Paging reads the same bounded result again: it never
+reaches past the entry's row bound. ``params`` lists as many choices as fit and sets
+``truncated`` when it leaves some out.
 
 ``run`` checks each value against its parameter's choices on the job's graph,
 as the API does (a one-row lookup, so also past the listed choices' bound): an
@@ -56,6 +71,20 @@ from src.report.escaping import md_cell  # noqa: E402
 from src.shared.database_name import validate_database_name  # noqa: E402
 from src.shared.job_id import validate_job_id  # noqa: E402
 from src.storage.local_store import LocalArtifactStore  # noqa: E402
+
+#: A Claude Code session shows up to 30,000 characters of a command's output inline
+#: and saves a longer output to a file (#2666). A printed line stays under this.
+MAX_OUTPUT_CHARS = 20_000
+
+#: A list cell longer than this prints its first items and ``<column>_total``.
+LIST_ITEMS_SHOWN = 10
+
+#: A text cell longer than this prints its first characters and ``<column>_chars``, so
+#: one row with a long description still fits a page.
+TEXT_CHARS_SHOWN = 2_000
+
+#: Characters kept for ``more`` and the page fields when rows are fitted.
+_PAGE_RESERVE_CHARS = 1_000
 
 
 class UsageError(ValueError):
@@ -95,8 +124,30 @@ def _parser() -> argparse.ArgumentParser:
     run = sub.add_parser("run", help="run one entry on a job's graph")
     run.add_argument("entry")
     run.add_argument("--param", action="append", default=[], metavar="NAME=VALUE")
+    run.add_argument(
+        "--offset",
+        type=_offset,
+        default=0,
+        help="print the rows from this one on (the line's next_offset)",
+    )
+    run.add_argument(
+        "--expand",
+        default=None,
+        metavar="COLUMN",
+        help="print one row per item of this list column, with the row's key columns",
+    )
     job_args(run, required=True)
     return parser
+
+
+def _offset(value: str) -> int:
+    try:
+        offset = int(value)
+    except ValueError:
+        raise argparse.ArgumentTypeError("must be a whole number") from None
+    if offset < 0:
+        raise argparse.ArgumentTypeError("must be 0 or more")
+    return offset
 
 
 def _entry(entry_id: str) -> catalog.CatalogEntry:
@@ -199,6 +250,38 @@ def cmd_params(args: argparse.Namespace) -> dict:
             item["choices"] = list(choices)
             item["truncated"] = choices.truncated
     out.update(db=db, job_id=job_id, graph=info)
+    return fit_choices(out)
+
+
+def _size(value: object) -> int:
+    return len(json.dumps(value, default=str, separators=(",", ":")))
+
+
+def fit_choices(out: dict) -> dict:
+    """``params``' line with each parameter's choices cut to what fits in
+    ``MAX_OUTPUT_CHARS``, the budget shared evenly; a cut list says ``truncated``,
+    which already means a value named exactly may still be run."""
+    params = out["params"]
+    listed = [p for p in params if "choices" in p]
+    if not listed:
+        return out
+    room = (
+        MAX_OUTPUT_CHARS
+        - _PAGE_RESERVE_CHARS
+        - _size({**out, "params": [{k: v for k, v in p.items() if k != "choices"} for p in params]})
+    )
+    share = max(room // len(listed), 0)
+    for p in listed:
+        kept: list[str] = []
+        used = 0
+        for value in p["choices"]:
+            used += _size(value) + 1
+            if used > share:
+                break
+            kept.append(value)
+        if len(kept) < len(p["choices"]):
+            p["choices"] = kept
+            p["truncated"] = True
     return out
 
 
@@ -219,9 +302,6 @@ def cmd_run(args: argparse.Namespace) -> dict:
         "db": db,
         "job_id": job_id,
         "params": params,
-        "columns": list(result.rows[0]) if result.rows else [],
-        "rows": result.rows,
-        "row_count": len(result.rows),
         "truncated": result.truncated,
         "max_rows": entry.max_rows,
         "graph": info,
@@ -229,12 +309,144 @@ def cmd_run(args: argparse.Namespace) -> dict:
     if not result.rows:
         out["unmet_needs"] = [catalog.need_summary(n) for n in unmet]
         out["explanation"] = catalog.explain_empty(unmet)
+    return page(entry, out, result.rows, offset=args.offset, expand=args.expand)
+
+
+def _expanded(entry: catalog.CatalogEntry, rows: list[dict], column: str) -> list[dict]:
+    """One row per item of ``column``'s lists, each with its row's key columns
+    (``row_key``, else every column that is not a list)."""
+    if not rows:
+        return []
+    if column not in rows[0] or not any(isinstance(r.get(column), list) for r in rows):
+        lists = [c for c in rows[0] if any(isinstance(r.get(c), list) for r in rows)]
+        raise UsageError(
+            f"--expand takes a list column of this entry's rows: {', '.join(lists) or 'none'}"
+        )
+    keys = [c for c in entry.row_key if c != column and c in rows[0]] or [
+        c for c in rows[0] if c != column and not any(isinstance(r.get(c), list) for r in rows)
+    ]
+    return [
+        {**{k: row.get(k) for k in keys}, column: item}
+        for row in rows
+        for item in _ordered(_list(row.get(column)))
+    ]
+
+
+def _list(value: object) -> list:
+    return value if isinstance(value, list) else []
+
+
+def _ordered(items: list) -> list:
+    """A list's items in one fixed order, so a printed list, a cut list's first items and
+    the pages of ``--expand`` are the same on every run: the graph's ``collect`` order
+    changes from run to run, and this order replaces it (also where an entry picked its
+    items in an order, such as ``decisions_summary``'s examples, the set is the same).
+
+    Objects that carry counts (``target_counts``' ``{id, queries, cache_queries}``) come
+    largest first, by their whole-number fields in the object's order, so a cut keeps the
+    objects that serve the most queries and never drops the busiest for ten one-query
+    ones. Ties, and lists of plain names, follow the item's JSON text."""
+    return sorted(items, key=_order_key)
+
+
+def _order_key(item: object) -> tuple[tuple[int, ...], str]:
+    counts: tuple[int, ...] = ()
+    if isinstance(item, dict):
+        counts = tuple(-v for v in item.values() if isinstance(v, int) and not isinstance(v, bool))
+    return counts, json.dumps(item, default=str, sort_keys=True)
+
+
+def _shown(row: dict) -> tuple[dict, list[str], list[str]]:
+    """The row with each list in one fixed order and, over ``LIST_ITEMS_SHOWN`` items,
+    cut to its first items with its exact length as ``<column>_total``, each text over
+    ``TEXT_CHARS_SHOWN`` characters cut to its first characters with ``<column>_chars``;
+    and the list columns and the text columns it cut."""
+    shown: dict = {}
+    cut: list[str] = []
+    texts: list[str] = []
+    for column, value in row.items():
+        if isinstance(value, str) and len(value) > TEXT_CHARS_SHOWN:
+            shown[column] = value[:TEXT_CHARS_SHOWN] + " [cut]"
+            shown[f"{column}_chars"] = len(value)
+            texts.append(column)
+            continue
+        if not isinstance(value, list):
+            shown[column] = value
+            continue
+        shown[column] = _ordered(value)[:LIST_ITEMS_SHOWN]
+        if len(value) > LIST_ITEMS_SHOWN:
+            shown[f"{column}_total"] = len(value)
+            cut.append(column)
+    return shown, cut, texts
+
+
+def page(
+    entry: catalog.CatalogEntry,
+    out: dict,
+    rows: list[dict],
+    *,
+    offset: int = 0,
+    expand: str | None = None,
+) -> dict:
+    """``run``'s line, within ``MAX_OUTPUT_CHARS``: long lists cut to their first items
+    (with the exact ``<column>_total``), long texts cut (with ``<column>_chars``), and the
+    rows from ``offset`` that fit. A page holds at least one row, so a single row still
+    over the bound after those cuts is printed whole.
+    ``row_count`` is the whole result's; ``more`` says how to get what is not shown."""
+    if expand is not None:
+        rows = _expanded(entry, rows, expand)
+        out["expanded"] = expand
+    if offset and offset >= len(rows):
+        raise UsageError(f"--offset is past the last row: the result has {len(rows)} rows")
+    out["columns"] = list(rows[0]) if rows else []
+    out.update(rows=[], row_count=len(rows), offset=offset, shown_rows=0, next_offset=None)
+    room = MAX_OUTPUT_CHARS - _PAGE_RESERVE_CHARS - _size(out)
+    shown: list[dict] = []
+    cut: list[str] = []
+    texts: list[str] = []
+    used = 0
+    for row in rows[offset:]:
+        row_shown, row_cut, row_texts = _shown(row)
+        used += _size(row_shown) + 1
+        if shown and used > room:
+            break
+        shown.append(row_shown)
+        cut += [c for c in row_cut if c not in cut]
+        texts += [c for c in row_texts if c not in texts]
+    end = offset + len(shown)
+    out.update(rows=shown, shown_rows=len(shown))
+    more: list[str] = []
+    if end < len(rows):
+        out["next_offset"] = end
+        more.append(
+            f"Rows {offset + 1:,} to {end:,} of {len(rows):,} are shown: run the same "
+            f"command with --offset {end} for the next rows."
+        )
+    elif offset:
+        more.append(f"Rows {offset + 1:,} to {end:,} of {len(rows):,} are shown: the last rows.")
+    if cut:
+        more.append(
+            f"A list of more than {LIST_ITEMS_SHOWN} items shows its first {LIST_ITEMS_SHOWN} "
+            "and its exact length as <column>_total: run the same command with --expand "
+            f"<column> for every item ({', '.join(cut)})."
+        )
+    if texts:
+        more.append(
+            f"A text of more than {TEXT_CHARS_SHOWN:,} characters shows its first "
+            f"{TEXT_CHARS_SHOWN:,}, ending in [cut], and its length as <column>_chars "
+            f"({', '.join(texts)})."
+        )
+    if more:
+        out["more"] = more
     return out
 
 
-def _cell(value: object) -> str:
+def _cell(value: object, total: object = None) -> str:
     if isinstance(value, list):
-        value = ", ".join(str(v) for v in value if v is not None)
+        shown = [v for v in value if v is not None]
+        value = ", ".join(str(v) for v in shown)
+        if isinstance(total, int) and total > len(shown):
+            value += f" (first {len(shown)} of {total:,})"
     return md_cell("" if value is None else value)
 
 
@@ -264,10 +476,21 @@ def to_markdown(command: str, out: dict) -> str:
     columns = out["columns"]
     lines.append("| " + " | ".join(columns) + " |")
     lines.append("|" + "---|" * len(columns))
-    lines += ["| " + " | ".join(_cell(r.get(c)) for c in columns) + " |" for r in out["rows"]]
+    lines += [
+        "| " + " | ".join(_cell(r.get(c), r.get(f"{c}_total")) for c in columns) + " |"
+        for r in out["rows"]
+    ]
     if out["truncated"]:
-        lines += ["", f"Only the first {out['max_rows']:,} rows are shown."]
+        lines += ["", f"The entry stops at its first {out['max_rows']:,} rows."]
+    lines += [f"\n{m}" for m in out.get("more", [])]
     return "\n".join(lines) + "\n"
+
+
+def render(command: str, out: dict, fmt: str) -> str:
+    """The text ``main`` prints for ``out``: one JSON line, or Markdown."""
+    if fmt == "md":
+        return to_markdown(command, out)
+    return json.dumps(out, default=str, separators=(",", ":")) + "\n"
 
 
 COMMANDS = {"list": cmd_list, "params": cmd_params, "run": cmd_run}
@@ -301,10 +524,7 @@ def main(argv: list[str] | None = None) -> int:
             out = {"status": "error", "message": str(exc)}
         except Exception as exc:  # noqa: BLE001 - this script must always print JSON
             out = {"status": "error", "message": f"{type(exc).__name__}: {exc}"}
-    if fmt == "md":
-        sys.stdout.write(to_markdown(args.command, out))
-    else:
-        print(json.dumps(out, default=str, separators=(",", ":")))
+    sys.stdout.write(render(args.command, out, fmt))
     return 0 if out["status"] == "ok" else 1
 
 

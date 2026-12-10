@@ -129,6 +129,55 @@ def test_run_as_markdown(capsys, root):
     assert "| engine | queries |" in out and "| dynamodb |" in out
 
 
+def test_run_pages_rows_that_do_not_fit_and_offset_reads_the_next(capsys, root, monkeypatch):
+    """#2666: the rows that fit the output bound are printed; ``next_offset`` and ``more``
+    name the next page, and the pages together are the whole result in order."""
+    _, whole = _main(capsys, "run", "table_engines", *_job_args(root))
+    assert whole["next_offset"] is None and "more" not in whole
+    monkeypatch.setattr(graph_query, "MAX_OUTPUT_CHARS", 3_000)
+    rows, offset = [], 0
+    while True:
+        code, out = _main(capsys, "run", "table_engines", *_job_args(root), "--offset", str(offset))
+        assert code == 0 and out["offset"] == offset
+        assert out["row_count"] == whole["row_count"] and out["shown_rows"] == len(out["rows"])
+        assert len(json.dumps(out, separators=(",", ":"))) <= 3_000
+        rows += out["rows"]
+        if out["next_offset"] is None:
+            break
+        assert f"--offset {out['next_offset']}" in out["more"][0]
+        offset = out["next_offset"]
+    assert offset > 0 and rows == whole["rows"]
+
+
+def test_run_cuts_a_long_list_to_its_first_items_and_expand_lists_them_all(
+    capsys, root, monkeypatch
+):
+    """#2666: a list over ``LIST_ITEMS_SHOWN`` prints its first items and its exact length
+    as ``<column>_total``; ``--expand`` prints one row per item with the row's key."""
+    monkeypatch.setattr(graph_query, "LIST_ITEMS_SHOWN", 2)
+    args = ("run", "engine_destinations", "--param", "engine=dynamodb", *_job_args(root))
+    _, out = _main(capsys, *args)
+    (row,) = out["rows"]
+    assert len(row["source_tables"]) == 2 and row["source_tables_total"] > 2
+    assert any("--expand <column>" in m and "source_tables" in m for m in out["more"])
+    _, expanded = _main(capsys, *args, "--expand", "source_tables")
+    assert expanded["expanded"] == "source_tables"
+    assert expanded["row_count"] == row["source_tables_total"] == len(expanded["rows"])
+    assert {r["destination"] for r in expanded["rows"]} == {"dynamodb"}
+    tables = [r["source_tables"] for r in expanded["rows"]]
+    assert tables[:2] == row["source_tables"] and len(set(tables)) == len(tables)
+    _, md = _main(capsys, *args, "--format", "md")
+    assert f"(first 2 of {row['source_tables_total']:,})" in md and "--expand" in md
+
+
+def test_params_lists_the_choices_that_fit_and_says_truncated(capsys, root, monkeypatch):
+    monkeypatch.setattr(graph_query, "MAX_OUTPUT_CHARS", 2_500)
+    code, out = _main(capsys, "params", "query_provenance", *_job_args(root))
+    (param,) = out["params"]
+    assert code == 0 and param["choices"] and param["truncated"] is True
+    assert len(json.dumps(out, separators=(",", ":"))) <= 2_500
+
+
 def test_a_second_run_reuses_the_cli_copy(capsys, root):
     _main(capsys, "run", "node_census", *_job_args(root))
     _, out = _main(capsys, "run", "node_census", *_job_args(root))
@@ -151,6 +200,10 @@ def test_a_second_run_reuses_the_cli_copy(capsys, root):
         (["run", "node_census", "--job-id", "../etc"], "job_id must"),
         (["run", "node_census", "--job-id", "absent"], "no job"),
         (["run", "node_census", "--job-id", JOB, "--db", "../x"], "database"),
+        (["run", "node_census", "--job-id", JOB, "--offset", "-1"], "must be 0 or more"),
+        (["run", "node_census", "--job-id", JOB, "--offset", "x"], "whole number"),
+        (["run", "node_census", "--job-id", JOB, "--offset", "1000"], "past the last row"),
+        (["run", "node_census", "--job-id", JOB, "--expand", "type"], "list column"),
     ],
 )
 def test_bad_input_is_one_json_error(capsys, root, argv, message):
