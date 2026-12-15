@@ -317,12 +317,14 @@ class TestDataMovementPrices:
                 found += 1
         assert found == 13
 
+    @pytest.mark.passes_on_main  # main's fixtures pass; a refresh's moved dates failed (#2681)
     def test_the_table_with_the_sections_loads_with_their_dates(self, all_offers, tmp_path) -> None:
         out = tmp_path / "prices.toml"
         out.write_text(rp.render_table(all_offers, dt.date(2026, 11, 2)))
         table = load_price_table(out)
         assert table.published["AmazonMSK"] == all_offers["AmazonMSK"].published
-        assert table.published["AWSDatabaseMigrationSvc"] == dt.date(2026, 9, 11)
+        dms = all_offers["AWSDatabaseMigrationSvc"].published
+        assert table.published["AWSDatabaseMigrationSvc"] == dms
 
     def test_a_renamed_usage_type_stops_the_refresh(self, tmp_path: Path) -> None:
         for f in FIXTURES.glob("*.csv"):
@@ -346,10 +348,15 @@ class TestTheTrimmedFixtures:
                 encoding="utf-8"
             )
 
+    @pytest.mark.passes_on_main  # main's fixtures pass; a refresh's moved dates failed (#2681)
     def test_a_newer_file_replaces_its_rows_and_keeps_the_lookalikes(self, tmp_path: Path) -> None:
         lines = rp.fetch_lines(FIXTURES)
         es = lines["AmazonES"]
-        newer = [ln.replace("2026-10-26T17:31:53Z", "2030-01-01T00:00:00Z") for ln in es]
+        # The fixture's own publication date, so a price refresh that moves it keeps this test.
+        [published] = [
+            ln.split(",")[1].strip('"') for ln in es if ln.startswith('"Publication Date"')
+        ]
+        newer = [ln.replace(published, "2030-01-01T00:00:00Z") for ln in es]
         (tmp_path / "AmazonES.csv").write_text("\n".join(es) + "\n", encoding="utf-8")
         assert rp.update_fixtures({"AmazonES": newer}, tmp_path) == []
         out = (tmp_path / "AmazonES.csv").read_text(encoding="utf-8")
