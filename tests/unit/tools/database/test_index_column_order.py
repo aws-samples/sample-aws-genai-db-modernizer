@@ -195,3 +195,55 @@ def test_sql_servers_key_ordinal_counts_as_a_position():
         "tables"
     ]
     assert table["indexes"][0]["key_order_known"] is True
+
+
+def _expression_row(index_name: str) -> dict:
+    """A PostgreSQL expression key row: collect-postgresql.sql LEFT JOINs pg_attribute, so
+    the key names no column and gives no position (#2679)."""
+    return {
+        "table_name": "orders",
+        "index_name": index_name,
+        "column_name": None,
+        "seq_in_index": None,
+        "non_unique": 1,
+        "index_type": "btree",
+        "has_expressions": True,
+    }
+
+
+def test_an_expression_only_index_keeps_its_key_order_known():
+    """#2679: an expression key adds no column, so it cannot leave the column order unknown."""
+    data = _collection("postgresql")
+    data["indexes"].append(_expression_row("idx_lower_email"))
+
+    [table] = parse_offline_collection(data)["tables"]
+
+    by_name = {i["index_name"]: i for i in table["indexes"]}
+    assert by_name["idx_lower_email"]["has_expressions"] is True
+    assert by_name["idx_lower_email"]["columns"] == []
+    assert by_name["idx_lower_email"]["key_order_known"] is True
+    assert by_name["idx_tenant_region_account"]["key_order_known"] is True
+
+
+def test_a_mixed_index_with_positioned_columns_keeps_its_key_order_known():
+    data = _collection("postgresql")
+    data["indexes"].append(_expression_row("idx_tenant_region_account"))
+
+    [table] = parse_offline_collection(data)["tables"]
+
+    [index] = table["indexes"]
+    assert index["has_expressions"] is True
+    assert index["columns"] == [c for c, _ in _KEYS]
+    assert index["key_order_known"] is True
+
+
+@pytest.mark.passes_on_main  # guards main's answer for a column row with no position
+def test_a_column_row_without_a_position_still_leaves_the_key_order_unknown():
+    data = _collection("postgresql")
+    data["indexes"].append(_expression_row("idx_tenant_region_account"))
+    del data["indexes"][0]["seq_in_index"]
+
+    [table] = parse_offline_collection(data)["tables"]
+
+    [index] = table["indexes"]
+    assert index["key_order_known"] is False

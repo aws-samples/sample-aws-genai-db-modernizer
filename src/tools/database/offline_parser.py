@@ -37,6 +37,7 @@ from src.tools.database.index_keys import (
     add_index_key,
     expression_key_fields,
     in_key_order,
+    is_expression_key,
     settle_included_columns,
 )
 from src.tools.database.migration_tool_statements import split_migration_tool_statements
@@ -287,9 +288,11 @@ def _parse_offline_collection(
         # flagged rather than narrowed to its plain keys, whatever the engine.
         add_index_key(indexes_by_table[tbl][idx_name], i, source_engine)
         # #2289: whether every row gave its key position, so ``columns`` is the key order.
-        # A collection written before #1927 gives none, and its order is unknown.
+        # A collection written before #1927 gives none, and its order is unknown. An
+        # expression key adds no column, so it needs no position (#2679).
         index = indexes_by_table[tbl][idx_name]
-        index["key_order_known"] = index.get("key_order_known", True) and _has_key_position(i)
+        positioned = is_expression_key(i.get("column_name"), source_engine) or _has_key_position(i)
+        index["key_order_known"] = index.get("key_order_known", True) and positioned
     for by_name in indexes_by_table.values():
         for index in by_name.values():
             settle_included_columns(index)
