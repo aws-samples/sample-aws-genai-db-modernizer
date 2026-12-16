@@ -63,8 +63,8 @@ def test_a_valid_file_loads(tmp_path):
     "body,message",
     [
         (_intent() + _engines(skip="dynamodb"), "no approach for the write-owning engines"),
-        (_intent() + _engines(extra="neptune"), "not an active engine"),
-        (_intent() + _engines(extra="nosuch"), "not an active engine"),
+        (_intent() + _engines(extra="neptune"), "not an engine routing can target"),
+        (_intent() + _engines(extra="nosuch"), "not an engine routing can target"),
         (_intent("other-id") + _engines(), "does not match the file name"),
         (_intent(colour="red") + _engines(), "Extra inputs"),
         (_intent(name="two\\nlines") + _engines(), "String should match pattern"),

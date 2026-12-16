@@ -8,7 +8,12 @@ are Decision 2 step 1's, limited to the scope, with one change: when the scope l
 out a homogeneous source's source-compatible Aurora engine and lists the other Aurora
 engine, that one is the relational candidate (:func:`scoped_aurora_agents`). A scope
 that lists both keeps the source-compatible engine as the one relational candidate,
-so a scope of every engine routes as no scope does.
+so a scope of every active engine routes as no scope does.
+
+The scope is also the only way into a preview engine (Decision 9 Amendment 23, #1582):
+a candidate only when the scope names it (:func:`preview_engines_left_out`,
+:func:`without_opted_out_engines`), with :data:`PREVIEW_SKIPPED_REASON` saying so in
+triage's ``skipped_agents`` for every run that leaves it out.
 
 No engine outside the scope is ever assigned, tied or used as a query's cache: every
 writer of an assignment version calls :func:`check_in_scope` next to its
@@ -31,11 +36,21 @@ from collections.abc import Iterable, Mapping
 from typing import Any, Literal
 
 from src.contracts.assignment_models import AuroraEngineChoice, QueryAssignment
+from src.shared import catalog
 from src.shared.engine_names import display_engine
 from src.shared.target_databases import TargetDatabasesError, normalize_target_databases
 
 # The ``skipped_agents`` reason of every engine the scope leaves out.
 SCOPE_SKIPPED_REASON = "Not in the customer's engine scope"
+
+# The engines a customer opts into (ADR-031 Decision 9 Amendment 23, #1582): the catalog's
+# ``preview`` engines, a candidate only when the engine scope names one.
+PREVIEW_ENGINES: frozenset[str] = catalog.engine_ids(status=catalog.PREVIEW)
+
+# A preview engine's ``skipped_agents`` reason. It says why the engine needs a scope at
+# all, which "not in the scope" would not, so a run with no scope reads the same as a
+# scope that leaves it out.
+PREVIEW_SKIPPED_REASON = "Preview engine: considered only when the customer's engine scope lists it"
 
 # ``AuroraEngineChoice.basis`` of a choice the scope made (the workload made none).
 SCOPE_BASIS: Literal["engine_scope"] = "engine_scope"
@@ -51,15 +66,42 @@ class OutOfScopeAssignment(RuntimeError):
 
 
 def normalize_engine_scope(scope: Iterable[str] | None) -> tuple[str, ...] | None:
-    """The scope as sorted engine ids, or ``None`` (every engine) when there is none.
+    """The scope as sorted engine ids, or ``None`` (every active engine) when there is none.
 
     The one rule of :func:`src.shared.target_databases.normalize_target_databases`:
-    ids lower-cased and trimmed, a repeated id counted once, active catalog engines
-    only (the engines triage can analyse). An empty scope or any other id raises
-    :class:`EngineScopeError` (the setting's ``TargetDatabasesError``) naming it.
+    ids lower-cased and trimmed, a repeated id counted once, routable catalog engines
+    only (the engines triage can analyse: the active ones and the preview ones a scope
+    opts into). An empty scope or any other id raises :class:`EngineScopeError` (the
+    setting's ``TargetDatabasesError``) naming it.
     """
     ids = normalize_target_databases(scope, setting="the engine scope")
     return tuple(ids) if ids is not None else None
+
+
+def preview_engines_left_out(scope: Iterable[str] | None) -> frozenset[str]:
+    """The preview engines ``scope`` does not list: every one of them with no scope.
+
+    One rule for both cases (ADR-031 Decision 9 Amendment 23): a preview engine is a
+    candidate only on the customer's explicit opt-in, so a run with no scope leaves out
+    every preview engine, exactly as a scope that names none of them does.
+    """
+    if scope is None:
+        return PREVIEW_ENGINES
+    return PREVIEW_ENGINES - set(scope)
+
+
+def without_opted_out_engines(
+    analysis_outputs: dict[str, dict], scope: Iterable[str] | None
+) -> dict[str, dict]:
+    """Copy of ``analysis_outputs`` without the preview engines ``scope`` leaves out.
+
+    The routing passes score every engine they have an analysis for, so this is what
+    keeps a stray analysis output for a preview engine nobody opted into out of the
+    first assignment and the reality check, next to
+    :func:`~src.shared.engine_names.without_placeholder_engines`.
+    """
+    left_out = preview_engines_left_out(scope)
+    return {e: a for e, a in analysis_outputs.items() if e not in left_out}
 
 
 def scope_of(triage: Mapping[str, Any] | None) -> frozenset[str] | None:

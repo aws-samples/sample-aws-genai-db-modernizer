@@ -4,28 +4,46 @@
 /**
  * #724: the target databases a form offers come from the engine catalog's status, so a
  * placeholder engine (ADR-031 Decision 9) can never be ticked and a new active engine
- * appears with no edit to the forms.
+ * appears with no edit to the forms. #1582 adds the third routable status: a preview
+ * engine is offered unticked, "Select all" leaves it off, and ticking it is what turns
+ * the default "no scope" (null) into an explicit engine scope.
  */
 import fs from 'fs';
 import path from 'path';
 import en from '../../locales/en.json';
 import { ENGINE_LABELS, ENGINE_STATUS } from '../engineCatalog.generated';
 import {
+  ACTIVE_TARGET_ENGINES,
   COMING_SOON_TARGET_ENGINES,
+  PREVIEW_TARGET_ENGINES,
   SELECTABLE_TARGET_ENGINES,
+  enginesInUseOptions,
   selectedTargetEngines,
   targetDatabasesScope,
   targetEngineSelection,
   defaultTargetSelection,
 } from '../targetEngines';
 
-test('the selectable engines are exactly the active catalog engines, in catalog order', () => {
-  expect(SELECTABLE_TARGET_ENGINES).toEqual(
-    Object.keys(ENGINE_LABELS).filter((id) => ENGINE_STATUS[id] === 'active'),
-  );
-  expect(SELECTABLE_TARGET_ENGINES).toEqual(
+const catalogIds = (status) => Object.keys(ENGINE_LABELS).filter((id) => ENGINE_STATUS[id] === status);
+
+test('the active engines are exactly the active catalog engines, in catalog order', () => {
+  expect(ACTIVE_TARGET_ENGINES).toEqual(catalogIds('active'));
+  expect(ACTIVE_TARGET_ENGINES).toEqual(
     expect.arrayContaining(['dynamodb', 'documentdb', 'opensearch', 'elasticache', 'aurora_mysql', 'aurora_postgresql']),
   );
+});
+
+test('the tickable engines are the active and the preview ones, in catalog order', () => {
+  expect(SELECTABLE_TARGET_ENGINES).toEqual(
+    Object.keys(ENGINE_LABELS).filter((id) => ['active', 'preview'].includes(ENGINE_STATUS[id])),
+  );
+  expect(PREVIEW_TARGET_ENGINES).toEqual(catalogIds('preview'));
+  // The three offered-or-not groups never overlap, whatever the catalog says.
+  PREVIEW_TARGET_ENGINES.forEach((id) => {
+    expect(ACTIVE_TARGET_ENGINES).not.toContain(id);
+    expect(COMING_SOON_TARGET_ENGINES).not.toContain(id);
+    expect(SELECTABLE_TARGET_ENGINES).toContain(id);
+  });
 });
 
 test('placeholders are coming soon, and the legacy generic aurora id is offered nowhere', () => {
@@ -35,10 +53,11 @@ test('placeholders are coming soon, and the legacy generic aurora id is offered 
   COMING_SOON_TARGET_ENGINES.forEach((id) => expect(SELECTABLE_TARGET_ENGINES).not.toContain(id));
 });
 
-test('select all turns on every selectable engine and no placeholder', () => {
+test('select all turns on every active engine and no placeholder or preview engine', () => {
   const all = targetEngineSelection(true);
   expect(Object.keys(all)).toEqual(SELECTABLE_TARGET_ENGINES);
-  expect(Object.values(all).every((v) => v === true)).toBe(true);
+  ACTIVE_TARGET_ENGINES.forEach((id) => expect(all[id]).toBe(true));
+  PREVIEW_TARGET_ENGINES.forEach((id) => expect(all[id]).toBe(false));
   expect(all.neptune).toBeUndefined();
   expect(all.keyspaces).toBeUndefined();
   expect(Object.values(targetEngineSelection(false)).some(Boolean)).toBe(false);
@@ -111,4 +130,89 @@ describe('targetDatabasesScope', () => {
   test('nothing ticked is an empty list, which the forms refuse before sending', () => {
     expect(targetDatabasesScope(targetEngineSelection(false))).toEqual([]);
   });
+});
+
+// #1582: the preview rule. The live catalog has no preview engine yet (Keyspaces stays
+// `future` until #1584), so these tests inject a synthetic one where the module reads the
+// catalog: the generated module is mocked (the real tables plus one id at status
+// `preview`) and `targetEngines` is required again in isolation, so its module-level lists
+// are rebuilt from it. Nothing keys on an engine id, so the rule still has teeth once a
+// real engine takes the status.
+const PREVIEW_ID = 'synthetic_preview';
+
+const withPreviewEngine = (assertions) => {
+  jest.resetModules();
+  jest.doMock('../engineCatalog.generated', () => {
+    const actual = jest.requireActual('../engineCatalog.generated');
+    return {
+      ...actual,
+      ENGINE_LABELS: { ...actual.ENGINE_LABELS, [PREVIEW_ID]: 'Synthetic Preview' },
+      ENGINE_STATUS: { ...actual.ENGINE_STATUS, [PREVIEW_ID]: 'preview' },
+    };
+  });
+  try {
+    // eslint-disable-next-line global-require
+    assertions(require('../targetEngines'));
+  } finally {
+    jest.dontMock('../engineCatalog.generated');
+    jest.resetModules();
+  }
+};
+
+describe('a preview engine, from a synthetic catalog entry', () => {
+  test('the catalog drives the groups: it is tickable, not active, not coming soon', () => {
+    withPreviewEngine((mod) => {
+      expect(mod.PREVIEW_TARGET_ENGINES).toEqual([PREVIEW_ID]);
+      expect(mod.SELECTABLE_TARGET_ENGINES).toEqual([...mod.ACTIVE_TARGET_ENGINES, PREVIEW_ID]);
+      expect(mod.ACTIVE_TARGET_ENGINES).not.toContain(PREVIEW_ID);
+      expect(mod.COMING_SOON_TARGET_ENGINES).not.toContain(PREVIEW_ID);
+    });
+  });
+
+  test('it is offered unticked, and Select all ticks the active engines only', () => {
+    withPreviewEngine((mod) => {
+      const all = mod.targetEngineSelection(true);
+      // Offered: it has a checkbox of its own. Unticked: Select all and the form
+      // defaults leave it off.
+      expect(Object.keys(all)).toContain(PREVIEW_ID);
+      expect(all[PREVIEW_ID]).toBe(false);
+      mod.ACTIVE_TARGET_ENGINES.forEach((id) => expect(all[id]).toBe(true));
+      expect(mod.selectedTargetEngines(all)).toEqual(mod.ACTIVE_TARGET_ENGINES);
+    });
+  });
+
+  test('every active engine ticked and no preview one is the no-scope case (null)', () => {
+    withPreviewEngine((mod) => {
+      expect(mod.targetDatabasesScope(mod.targetEngineSelection(true))).toBeNull();
+      // A stale placeholder or legacy key does not make it a scope either.
+      expect(mod.targetDatabasesScope({
+        ...mod.targetEngineSelection(true), neptune: true, aurora: true,
+      })).toBeNull();
+    });
+  });
+
+  test('ticking the preview engine sends an explicit scope naming it, never null', () => {
+    withPreviewEngine((mod) => {
+      const everything = { ...mod.targetEngineSelection(true), [PREVIEW_ID]: true };
+      expect(mod.targetDatabasesScope(everything)).toEqual(
+        [...mod.ACTIVE_TARGET_ENGINES, PREVIEW_ID],
+      );
+      // On its own, or with some active engines: still the ticked list, in catalog order.
+      const alone = { ...mod.targetEngineSelection(false), [PREVIEW_ID]: true };
+      expect(mod.targetDatabasesScope(alone)).toEqual([PREVIEW_ID]);
+      const withOne = { ...alone, dynamodb: true };
+      expect(mod.targetDatabasesScope(withOne)).toEqual(['dynamodb', PREVIEW_ID]);
+    });
+  });
+
+  test('"databases the application runs today" never offers a preview engine', () => {
+    withPreviewEngine((mod) => {
+      expect(mod.enginesInUseOptions().map((o) => o.value)).toEqual(mod.ACTIVE_TARGET_ENGINES);
+      expect(mod.enginesInUseParam([{ value: PREVIEW_ID }])).toEqual([]);
+    });
+  });
+});
+
+test('engines in use offers the active engines, as select options', () => {
+  expect(enginesInUseOptions().map((o) => o.value)).toEqual(ACTIVE_TARGET_ENGINES);
 });

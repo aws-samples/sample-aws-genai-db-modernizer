@@ -64,8 +64,8 @@ def max_burden_per_unique_query(engine: str) -> float:
     return catalog.pricing(engine).max_burden_per_unique_query
 
 
-# Set of Aurora engine identifiers: the active relational engines (catalog role).
-AURORA_ENGINES = set(catalog.engine_ids(status=catalog.ACTIVE, role="relational"))
+# Set of Aurora engine identifiers: the routable relational engines (catalog role).
+AURORA_ENGINES = set(catalog.engine_ids(status=catalog.ROUTABLE, role="relational"))
 # The engines a join consolidated away from a non-relational engine never lands on: their
 # files' ``joins_need_denormalized_design`` (review of #375, finding B2; #1081).
 DENORMALIZED_JOIN_ENGINES = catalog.denormalized_join_engines()

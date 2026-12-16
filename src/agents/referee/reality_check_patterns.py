@@ -116,9 +116,11 @@ def _pattern(key: str, applies_to: dict) -> dict:
 # Which engines each pattern names, by catalog role (#1081): a read side for CQRS is a
 # search read model, a cache or a key-value store; a materialized view is a search read
 # model; event-driven sync is suggested for a primary that is not a key-value store.
-CQRS_READ_ENGINES = catalog.engine_ids(status=catalog.ACTIVE, role=("search", "cache", "key_value"))
-VIEW_ENGINES = catalog.engine_ids(status=catalog.ACTIVE, role="search")
-NO_EVENT_SYNC_PRIMARY_ENGINES = catalog.engine_ids(status=catalog.ACTIVE, role="key_value")
+CQRS_READ_ENGINES = catalog.engine_ids(
+    status=catalog.ROUTABLE, role=("search", "cache", "key_value")
+)
+VIEW_ENGINES = catalog.engine_ids(status=catalog.ROUTABLE, role="search")
+NO_EVENT_SYNC_PRIMARY_ENGINES = catalog.engine_ids(status=catalog.ROUTABLE, role="key_value")
 
 
 def _detect_architectural_patterns(

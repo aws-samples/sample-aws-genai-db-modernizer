@@ -45,6 +45,7 @@ from typing import TYPE_CHECKING
 
 from src.agents.referee.aurora_choice import source_database_engine
 from src.agents.referee.capability_registry import triage_query_capabilities
+from src.agents.referee.engine_scope import scope_of, without_opted_out_engines
 from src.agents.referee.move_ledger import MoveLedger, ledger_for
 from src.agents.referee.reality_check_floors import (
     FLOOR_RULES,
@@ -285,8 +286,12 @@ def run_reality_check(
     # same technique and its own consistency guard.
     from src.agents.referee.assignment_resolver import AssignmentResolver, RoutingTrace
 
-    # ADR-031 Decision 9: a placeholder engine is never a candidate, absorber or owner.
-    analysis_outputs = without_placeholder_engines(analysis_outputs)
+    # ADR-031 Decision 9: a placeholder engine is never a candidate, absorber or owner,
+    # and a preview engine is none of those either unless the job's engine scope names it
+    # (Amendment 23, #1582).
+    analysis_outputs = without_opted_out_engines(
+        without_placeholder_engines(analysis_outputs), scope_of(triage)
+    )
     kept_by_customer = frozenset(customer_kept_engines) & set(analysis_outputs)
     _trace = RoutingTrace()
     sources = (

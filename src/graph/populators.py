@@ -751,7 +751,7 @@ def populate_scored(
 
 
 # The engines whose design is a set of relational tables (Aurora).
-AURORA_TARGET_ENGINES = catalog.engine_ids(status=catalog.ACTIVE, role="relational")
+AURORA_TARGET_ENGINES = catalog.engine_ids(status=catalog.ROUTABLE, role="relational")
 # The labelled fallbacks of a query with no design object (#306): never a guess.
 NOT_DESIGNED = ("not_designed", "not designed yet")
 NOT_IN_DESIGN = ("not_in_design", "no target in the design")
@@ -906,7 +906,7 @@ def populate_targets(
     it`` (``out_of_scope``). The effective version's
     edges are ``effective``; an edge is ``cache`` when the engine is the query's cache
     engine and not its assigned engine. Returns the edge count."""
-    active = catalog.engine_ids(status=catalog.ACTIVE)
+    routable = catalog.engine_ids(status=catalog.ROUTABLE)
     objects: dict[str, dict] = {}
     rows: list[dict] = []
     parsed: dict[tuple[str, int], tuple[dict, set[str]]] = {}
@@ -919,7 +919,7 @@ def populate_targets(
                 continue
             qid = str(qa["query_id"])
             used = {str(e) for e in (qa.get("assigned_engine"), qa.get("cache_engine")) if e}
-            for engine in sorted(used & active):
+            for engine in sorted(used & routable):
                 key = (engine, version)
                 if key not in parsed:
                     design = designs.get(key)
@@ -1634,9 +1634,10 @@ def rebuild_graph(
     if triage:
         populate_from_triage(triage, graph_store)
 
-    # Every active engine in the rule catalog (#306): analysis, schema design and
-    # load test read the same list, so a new engine is never skipped.
-    engines = sorted(catalog.engine_ids(status=catalog.ACTIVE))
+    # Every engine routing can target in the rule catalog (#306): analysis, schema design
+    # and load test read the same list, so a new engine is never skipped. A preview engine
+    # is in it, and a job with no scope simply has no artifacts for it (#1582).
+    engines = sorted(catalog.engine_ids(status=catalog.ROUTABLE))
 
     # 3. Analysis (multiple engines)
     for engine in engines:

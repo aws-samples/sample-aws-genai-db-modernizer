@@ -8,6 +8,16 @@
  * "Select all" never turns them on, so the request never names them. The legacy
  * generic "aurora" id is not offered. The page and the English strings are real;
  * Cloudscape components are plain DOM stand-ins, as in CreateAnalysis.credentials.test.js.
+ *
+ * #1582 adds the preview status: a preview engine gets an enabled checkbox of its own,
+ * unticked and labelled "Preview", and ticking it turns the form's default "no scope"
+ * into an explicit `target_databases` list. The live catalog has no preview engine yet
+ * (Keyspaces stays `future` until #1584), so the generated catalog module is mocked
+ * below with the real tables plus one synthetic id at status `preview` -- the same
+ * injection point `targetEngines.test.js` uses. Every assertion keys on the status,
+ * never on an engine id, so the rule still has teeth once a real engine takes it. The
+ * tests above it read the catalog through that mock as well, and see the real engines
+ * unchanged.
  */
 import { act } from 'react';
 import { createRoot } from 'react-dom/client';
@@ -15,6 +25,19 @@ import en from '../locales/en.json';
 import ApiManager from '../classes/ApiManager';
 import CreateAnalysis from '../pages/CreateAnalysis';
 import { ENGINE_LABELS, ENGINE_STATUS } from '../utils/engineCatalog.generated';
+
+const PREVIEW_ID = 'synthetic_preview';
+
+// The factory runs while the imports above are resolved, before PREVIEW_ID exists, so the
+// synthetic id and label are literals here.
+jest.mock('../utils/engineCatalog.generated', () => {
+  const actual = jest.requireActual('../utils/engineCatalog.generated');
+  return {
+    ...actual,
+    ENGINE_LABELS: { ...actual.ENGINE_LABELS, synthetic_preview: 'Synthetic Preview' },
+    ENGINE_STATUS: { ...actual.ENGINE_STATUS, synthetic_preview: 'preview' },
+  };
+});
 
 jest.mock('react-i18next', () => {
   const strings = jest.requireActual('../locales/en.json');
@@ -195,6 +218,7 @@ async function submitValidForm() {
 
 const ids = (status) => Object.keys(ENGINE_LABELS).filter((id) => ENGINE_STATUS[id] === status);
 const comingSoon = (id) => `${ENGINE_LABELS[id]} (Coming soon)`;
+const preview = (id) => `${ENGINE_LABELS[id]} (Preview)`;
 
 test('every active catalog engine is offered and enabled, both Aurora engines included', () => {
   expect(ids('active')).toEqual(expect.arrayContaining(['aurora_mysql', 'aurora_postgresql']));
@@ -274,6 +298,64 @@ test('a scope with both Aurora engines names them and no placeholder or legacy i
   expect(sent).not.toContain('neptune');
   expect(sent).not.toContain('keyspaces');
   expect(sent).not.toContain('aurora');
+});
+
+// #1582: a preview engine is a routing candidate only when the engine scope names it, so
+// the form offers it unticked and ticking it is the customer's opt-in.
+describe('a preview engine', () => {
+  test('the injected catalog entry is a preview engine, neither active nor a placeholder', () => {
+    expect(ids('preview')).toEqual([PREVIEW_ID]);
+    expect(ids('active')).not.toContain(PREVIEW_ID);
+    expect(ids('future')).not.toContain(PREVIEW_ID);
+  });
+
+  test('it is offered as an enabled, unticked checkbox labelled Preview', () => {
+    ids('preview').forEach((id) => {
+      expect(box(preview(id)).disabled).toBe(false);
+      expect(box(preview(id)).checked).toBe(false);
+      // Labelled "Preview", not the plain name and not "Coming soon".
+      expect(checkbox(ENGINE_LABELS[id])).toBeNull();
+      expect(checkbox(comingSoon(id))).toBeNull();
+      expect(checkbox(preview(id)).textContent).toMatch(/preview/i);
+    });
+  });
+
+  test('Select all ticks the active engines only, and still sends no scope', async () => {
+    act(() => button(en['create-analysis.target-databases.select-all']).click());
+
+    ids('active').forEach((id) => expect(box(ENGINE_LABELS[id]).checked).toBe(true));
+    ids('preview').forEach((id) => expect(box(preview(id)).checked).toBe(false));
+    expect(await submitValidForm()).toBeNull();
+  });
+
+  test('ticking it sends an explicit scope naming it, never null', async () => {
+    // Start from every active engine ticked, which on its own sends no scope (the test
+    // above): a preview tick is what turns that same form into an explicit scope. The
+    // default form leaves the cache engine unticked (#2327), so Select all first.
+    act(() => button(en['create-analysis.target-databases.select-all']).click());
+    act(() => box(preview(PREVIEW_ID)).click());
+    expect(box(preview(PREVIEW_ID)).checked).toBe(true);
+
+    const sent = await submitValidForm();
+    expect(sent).not.toBeNull();
+    expect(sent).toEqual([...ids('active'), PREVIEW_ID]);
+  });
+
+  test('ticking it on its own sends a scope of just that engine', async () => {
+    act(() => button(en['create-analysis.target-databases.deselect-all']).click());
+    act(() => box(preview(PREVIEW_ID)).click());
+
+    expect(await submitValidForm()).toEqual([PREVIEW_ID]);
+  });
+
+  test('it counts as a chosen target database, so the form submits with only it ticked', async () => {
+    fillSource();
+    act(() => button(en['create-analysis.target-databases.deselect-all']).click());
+    act(() => box(preview(PREVIEW_ID)).click());
+    await submit();
+    expect(execute).toHaveBeenCalled();
+    expect(targetField().querySelector('.error').textContent).toBe('');
+  });
 });
 
 test('no Aurora checkbox says Coming soon', () => {

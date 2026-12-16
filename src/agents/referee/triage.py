@@ -9,7 +9,9 @@ patterns, and selects the analysis agents to run. Pure Python, no LLM —
 deterministic pattern matching.
 
 Every query-owning engine is selected (ADR-031 Decision 2 step 1, #726),
-minus the future placeholders and the Aurora flavour the source rules out.
+minus the future placeholders, a preview engine the customer's engine scope
+does not name (Decision 9 Amendment 23) and the Aurora flavour the source
+rules out.
 The signals below are evidence for scoring and reports, not a gate on which
 owning engines are analysed. ElastiCache, a cache overlay that owns no
 query, is still selected only when one of its signals fires.
@@ -66,8 +68,11 @@ from src.tools.sql.view_lineage import access_text
 logger = logging.getLogger(__name__)
 
 # Agents that run as ECS analysis tasks: every engine routing can target (the catalog's
-# active engines, ADR-031 Decision 8).
-ANALYSIS_AGENTS = catalog.engine_ids(status=catalog.ACTIVE)
+# routable engines, ADR-031 Decision 8). A preview engine is one of them, but only a run
+# whose engine scope lists it analyses it (Decision 9 Amendment 23, #1582): with no scope,
+# or a scope that leaves it out, ``_select_agents`` skips it with
+# ``engine_scope.PREVIEW_SKIPPED_REASON``.
+ANALYSIS_AGENTS = catalog.engine_ids(status=catalog.ROUTABLE)
 
 # Aurora is the relational baseline — always selected based on source engine.
 # The specific agent (aurora_postgresql or aurora_mysql) competes alongside
@@ -126,7 +131,8 @@ def triage(collector_output: dict, engine_scope: Iterable[str] | None = None) ->
     ``engine_scope`` is the customer's engine scope (engine catalog ids, ADR-031
     Decision 2 Amendment 14, #1327): only engines in it are candidates, and the
     engines it leaves out are skipped with :data:`~src.agents.referee.engine_scope.
-    SCOPE_SKIPPED_REASON`. ``None``, the default, is every engine.
+    SCOPE_SKIPPED_REASON`. ``None``, the default, is every active engine; a preview
+    engine joins the candidates only when the scope names it (Decision 9 Amendment 23).
     """
     from src.agents.referee.engine_scope import (  # import cycle
         normalize_engine_scope,
@@ -672,22 +678,35 @@ def _select_agents(
     engine is recorded (``no_source_engine``, #726, the same competition), 0
     otherwise.
 
-    ``scope`` (#1327) is the customer's engine scope, ``None`` for every engine:
+    ``scope`` (#1327) is the customer's engine scope, ``None`` for every active engine:
     only engines in it are candidates, and every engine it leaves out is skipped
     with ``SCOPE_SKIPPED_REASON``. ``aurora_agents`` already holds the scope's Aurora
     engines; ``swapped_from`` is the source-compatible engine the scope left out when
     the other Aurora engine took its place, so its reason says so.
+
+    A preview engine (ADR-031 Decision 9 Amendment 23, #1582) is a candidate only when
+    the scope names it: with no scope, and under a scope that leaves it out, it is
+    skipped with ``PREVIEW_SKIPPED_REASON`` and nothing analyses it, so a run with no
+    scope routes exactly as it did before the engine joined the catalog.
     """
     from src.agents.referee.aurora_choice import AURORA_ENGINES  # import cycle
-    from src.agents.referee.engine_scope import SCOPE_SKIPPED_REASON, swap_reason
+    from src.agents.referee.engine_scope import (
+        PREVIEW_SKIPPED_REASON,
+        SCOPE_SKIPPED_REASON,
+        preview_engines_left_out,
+        swap_reason,
+    )
 
     result = TriageResult(signals=signals)
 
     # Aurora baseline — always present, signals accumulated for Synthesis
     result.baseline[BASELINE] = ["Relational baseline: tables not claimed by purpose-built agents"]
 
-    aurora_agents = aurora_agents or []
-    owning = ANALYSIS_AGENTS - AURORA_ENGINES - CACHE_OVERLAY_ENGINES
+    # The preview engines nobody opted into: out of every candidate set below, whatever
+    # else would put them there (a source dialect, a signal, the cache overlay).
+    opted_out = preview_engines_left_out(scope)
+    aurora_agents = [a for a in aurora_agents or [] if a not in opted_out]
+    owning = ANALYSIS_AGENTS - AURORA_ENGINES - CACHE_OVERLAY_ENGINES - opted_out
     if scope is not None:
         owning &= scope
     candidates = owning | set(aurora_agents)
@@ -705,7 +724,7 @@ def _select_agents(
     # only when the scope lists it.
     candidates |= (
         CACHE_OVERLAY_ENGINES & set(evidence) & (scope if scope is not None else ALL_AGENTS)
-    )
+    ) - opted_out
 
     for agent in sorted(candidates):
         reasons = list(evidence.get(agent, []))
@@ -743,5 +762,10 @@ def _select_agents(
     if scope is not None:
         for agent in sorted(ANALYSIS_AGENTS - scope):
             result.skipped[agent] = SCOPE_SKIPPED_REASON
+    # Last, so a preview engine reads as the opt-in rule it is rather than as one more
+    # engine left out of a scope: the reason is the same whether the run gave a scope
+    # that does not name it or no scope at all.
+    for agent in sorted(opted_out & ANALYSIS_AGENTS):
+        result.skipped[agent] = PREVIEW_SKIPPED_REASON
 
     return result

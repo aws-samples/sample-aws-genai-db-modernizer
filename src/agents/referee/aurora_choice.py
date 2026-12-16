@@ -45,7 +45,7 @@ from src.shared.engine_names import display_engine
 from src.tools.sql.query_facts import query_facts, scan_sql, source_engine_of
 from src.tools.sql.view_lineage import access_text
 
-AURORA_ENGINES = catalog.engine_ids(status=catalog.ACTIVE, role="relational")
+AURORA_ENGINES = catalog.engine_ids(status=catalog.ROUTABLE, role="relational")
 
 # Calibration (#381): on the wordpress (MySQL) and discourse (PostgreSQL) deterministic
 # samples, aurora_mysql and aurora_postgresql's table_recommendations confidence scores

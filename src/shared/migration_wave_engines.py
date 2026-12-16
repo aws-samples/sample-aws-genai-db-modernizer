@@ -31,15 +31,17 @@ from src.shared import catalog
 # record (#296), declared once in src.shared.cache_engines (#398).
 from src.shared.cache_engines import CACHE_ENGINES as CACHE_ENGINES
 
-# Each bucket is the active engines with that catalog ``role`` (src/catalog/engines, #492).
+# Each bucket is the routable engines with that catalog ``role`` (src/catalog/engines,
+# #492): a scoped job can be routed to a preview engine, so the wave rule must know its
+# role as it knows an active engine's (#1582).
 # Key-value / point-lookup engine, Wave 2.
-KV_ENGINES: frozenset[str] = catalog.engine_ids(status=catalog.ACTIVE, role="key_value")
+KV_ENGINES: frozenset[str] = catalog.engine_ids(status=catalog.ROUTABLE, role="key_value")
 # Read-model engines: they index data synced from an owner, never own it (#303).
-SEARCH_ENGINES: frozenset[str] = catalog.engine_ids(status=catalog.ACTIVE, role="search")
+SEARCH_ENGINES: frozenset[str] = catalog.engine_ids(status=catalog.ROUTABLE, role="search")
 # Document-shaped data, kept as an owner engine.
-DOCUMENT_ENGINES: frozenset[str] = catalog.engine_ids(status=catalog.ACTIVE, role="document")
+DOCUMENT_ENGINES: frozenset[str] = catalog.engine_ids(status=catalog.ROUTABLE, role="document")
 # The source-compatible relational core, retained and carried over 1:1.
-RELATIONAL_ENGINES: frozenset[str] = catalog.engine_ids(status=catalog.ACTIVE, role="relational")
+RELATIONAL_ENGINES: frozenset[str] = catalog.engine_ids(status=catalog.ROUTABLE, role="relational")
 
 # Every engine the sequencing rule names explicitly; anything else falls into
 # "any other direct migration target" (step 3 of the rule).
@@ -52,11 +54,11 @@ NAMED_ENGINES: frozenset[str] = (
 # real owner (``SEARCH_ENGINES``, #303). A table's ``primary_engine`` must
 # always be a system-of-record owner. Single source of truth for the resolver
 # (``table_assignments.derive_table_assignments``) and the wave builder's own
-# ``migration_wave_tables._durable_owner``. The active engines the catalog marks
+# ``migration_wave_tables._durable_owner``. The routable engines the catalog marks
 # ``system_of_record = false``; the catalog loader rejects a cache or search engine that
 # claims to own, so this is always ``CACHE_ENGINES | SEARCH_ENGINES``.
 NON_OWNER_ENGINES: frozenset[str] = catalog.engine_ids(
-    status=catalog.ACTIVE, system_of_record=False
+    status=catalog.ROUTABLE, system_of_record=False
 )
 
 

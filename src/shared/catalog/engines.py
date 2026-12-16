@@ -24,9 +24,13 @@ Fields:
 - ``display_order``: position in the display-name table (unique).
 - ``ui_picker_order``: position in the assignment gate's engine picker (unique). Required,
   so a new engine always appears in the picker.
-- ``status``: ``active`` (a routing target), ``future`` (a named placeholder that is
-  never a routing candidate, ADR-031 Decision 9) or ``legacy`` (an id only older
-  reports carry, kept so they still render; routing never emits it).
+- ``status``: ``active`` (a routing target in every run), ``preview`` (a routing target
+  only when the customer's engine scope lists it, ADR-031 Decision 9: a candidate on the
+  customer's opt-in and never in a run with no scope), ``future`` (a named placeholder
+  that is never a routing candidate, Decision 9) or ``legacy`` (an id only older reports
+  carry, kept so they still render; routing never emits it). The tuples at the end of this
+  module name the sets consumers filter on: :data:`ACTIVE` (always on), :data:`PREVIEW`,
+  :data:`ROUTABLE` (what routing may consider) and :data:`REPORTABLE`.
 - ``role``: what the engine is for in the target architecture.
 - ``system_of_record``: whether the engine can durably own a table. A cache fronts hot
   reads and a search read model indexes data synced from an owner; neither owns.
@@ -111,9 +115,10 @@ The engine-specific routing branches #1081 moved out of the routing code:
 - ``short_name`` (optional): the short name the reason text uses for the engine's
   dialect (``"PostgreSQL"``); the display name when unset.
 
-There are at most two active relational engines (the heterogeneous Aurora choice of
-ADR-031 Decision 6 compares exactly two), and when there are two, ``exact_tie_preferred``
-is set on exactly one of them and on no other engine; the loader rejects anything else.
+There are at most two routable relational engines (the heterogeneous Aurora choice of
+ADR-031 Decision 6 compares exactly two, and a preview engine is one of the two it would
+compare once a scope lists it), and when there are two, ``exact_tie_preferred`` is set on
+exactly one of them and on no other engine; the loader rejects anything else.
 Which engine each source feature favours is per-feature data in ``routing.toml``
 (``[heterogeneous_features.<id>]``), not an engine flag.
 """
@@ -133,7 +138,7 @@ from src.shared.catalog.prices import PRICES_FILE, PriceTable, load_price_table
 
 CATALOG_DIR = Path(__file__).resolve().parents[2] / "catalog" / "engines"
 
-EngineStatus = Literal["active", "future", "legacy"]
+EngineStatus = Literal["active", "preview", "future", "legacy"]
 EngineRole = Literal[
     "relational", "key_value", "document", "search", "cache", "graph", "wide_column"
 ]
@@ -421,25 +426,30 @@ def load_engine_catalog(
 
 
 def _the_relational_choice(entries: Iterable[EngineEntry]) -> None:
-    """At most two active relational engines, and with two, ``exact_tie_preferred`` on
+    """At most two routable relational engines, and with two, ``exact_tie_preferred`` on
     exactly one of them and on no other engine (ADR-031 Decision 6 and its Amendment 1:
-    the heterogeneous Aurora choice compares exactly two, #1081)."""
+    the heterogeneous Aurora choice compares exactly two, #1081).
+
+    Routable, not active: a preview relational engine is a candidate as soon as a scope
+    lists it, so it would be a third engine in that comparison and the loader refuses it
+    here instead of a scoped run finding out.
+    """
     entries = list(entries)
-    relational = {e.id for e in entries if e.status in ACTIVE and e.role == "relational"}
+    relational = {e.id for e in entries if e.status in ROUTABLE and e.role == "relational"}
     if len(relational) > 2:
         raise CatalogError(
-            f"{len(relational)} active relational engines {sorted(relational)}: the "
+            f"{len(relational)} routable relational engines {sorted(relational)}: the "
             "heterogeneous Aurora choice (ADR-031 Decision 6) compares exactly two; adding "
             "a third needs a new Decision 6 rule first"
         )
     flagged = sorted(e.id for e in entries if e.exact_tie_preferred)
     if set(flagged) - relational:
         raise CatalogError(
-            f"exact_tie_preferred is set on {flagged}: only an active relational engine"
+            f"exact_tie_preferred is set on {flagged}: only a routable relational engine"
         )
     if len(flagged) > 1 or (len(relational) == 2 and not flagged):
         raise CatalogError(
-            f"exact_tie_preferred must be set on exactly one active relational engine, not "
+            f"exact_tie_preferred must be set on exactly one routable relational engine, not "
             f"{flagged}"
         )
 
@@ -554,18 +564,19 @@ def engine_entry(engine: str) -> EngineEntry | None:
 
 
 def justification_floors() -> dict[str, JustificationFloor]:
-    """Every active engine's own ``justification_floor``, by engine id (#1081)."""
+    """Every routable engine's own ``justification_floor``, by engine id (#1081): the
+    reality check judges a query on a preview engine the scope listed by its floor too."""
     return {
         e.id: e.justification_floor
         for e in engines()
-        if e.status in ACTIVE and e.justification_floor is not None
+        if e.status in ROUTABLE and e.justification_floor is not None
     }
 
 
 def denormalized_join_engines() -> frozenset[str]:
-    """The active engines with ``joins_need_denormalized_design`` (#375, #1081)."""
+    """The routable engines with ``joins_need_denormalized_design`` (#375, #1081)."""
     return frozenset(
-        e.id for e in engines() if e.status in ACTIVE and e.joins_need_denormalized_design
+        e.id for e in engines() if e.status in ROUTABLE and e.joins_need_denormalized_design
     )
 
 
@@ -577,11 +588,23 @@ def exact_tie_engine() -> str | None:
 
 def source_engine_dialects() -> dict[str, str]:
     """Source database engine (lower case) to the target engine that is its own dialect,
-    from every active engine's ``source_engines`` (``triage.SOURCE_ENGINE_TO_AURORA``)."""
+    from every active engine's ``source_engines`` (``triage.SOURCE_ENGINE_TO_AURORA``).
+
+    Active, not routable: the source-compatible engine of a homogeneous source is a
+    candidate in every run, which a preview engine never is, so a preview engine is
+    never a source's own dialect (ADR-031 Decision 9).
+    """
     return {s: e.id for e in engines() if e.status in ACTIVE for s in e.source_engines}
 
 
-# Engines routing can target today: every routing-facing role set is restricted to these.
+# Engines routing targets in every run.
 ACTIVE: tuple[EngineStatus, ...] = ("active",)
-# Engines a report may name as a real component: active ones plus legacy ids.
-REPORTABLE: tuple[EngineStatus, ...] = ("active", "legacy")
+# Engines a customer opts into (ADR-031 Decision 9): a routing candidate only when the
+# job's engine scope lists one, so a run with no scope considers none of them.
+PREVIEW: tuple[EngineStatus, ...] = ("preview",)
+# Engines routing may consider: every routing-facing role, scoring and catalog-validation
+# set is restricted to these, since a preview engine's catalog entries are real decisions
+# and a scoped job routes to it.
+ROUTABLE: tuple[EngineStatus, ...] = (*ACTIVE, *PREVIEW)
+# Engines a report may name as a real component: routable ones plus legacy ids.
+REPORTABLE: tuple[EngineStatus, ...] = (*ROUTABLE, "legacy")
