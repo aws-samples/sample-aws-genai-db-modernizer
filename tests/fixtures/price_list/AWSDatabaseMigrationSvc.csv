@@ -1,7 +1,7 @@
 "FormatVersion","v1.0"
 "Disclaimer","This pricing list is for informational purposes only. All prices are subject to the additional terms included in the pricing pages on http://aws.amazon.com. All Free Tier prices are also subject to the terms included at https://aws.amazon.com/free/"
-"Publication Date","2026-11-25T15:02:25Z"
-"Version","20261125150225"
+"Publication Date","2026-12-10T17:54:05Z"
+"Version","20261210175405"
 "OfferCode","AWSDatabaseMigrationSvc"
 "SKU","OfferTermCode","RateCode","TermType","PriceDescription","EffectiveDate","StartingRange","EndingRange","Unit","PricePerUnit","Currency","RelatedTo","Product Family","serviceCode","Location","Location Type","Instance Type","Current Generation","Instance Family","vCPU","Physical Processor","Clock Speed","Memory","Storage","Network Performance","Processor Architecture","Storage Media","Volume Type","Min Volume Size","Max Volume Size","usageType","operation","Availability Zone","Capacity Usage","Dedicated EBS Throughput","Enhanced Networking Supported","Processor Features","Region Code","serviceName","Type"
 "66K3392HXGV8VA94","JRTCKXETXF","66K3392HXGV8VA94.JRTCKXETXF.6YS6EN2CT7","OnDemand","$0.706 per On Demand DMS r6i.2xlarge Instance Hour","2026-11-01","0","Inf","Hrs","0.7060000000","USD",,"Replication Server","AWSDatabaseMigrationSvc","US East (N. Virginia)","AWS Region","r6i.2xlarge","Yes","Memory optimized","8","Intel Xeon Platinum 8000","Up to 3.1 GHz","64 GiB","EBS Only","10 Gigabit","64-bit",,,,,"InstanceUsg:dms.r6i.2xlarge","CreateDMSInstance","Single",,"N/A","Yes","N/A","us-east-1","AWS Database Migration Service",
