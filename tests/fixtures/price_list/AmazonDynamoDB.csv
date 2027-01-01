@@ -1,7 +1,7 @@
 "FormatVersion","v1.0"
 "Disclaimer","This pricing list is for informational purposes only. All prices are subject to the additional terms included in the pricing pages on http://aws.amazon.com. All Free Tier prices are also subject to the terms included at https://aws.amazon.com/free/"
-"Publication Date","2026-11-25T15:02:09Z"
-"Version","20261125150209"
+"Publication Date","2026-12-10T17:54:51Z"
+"Version","20261210175451"
 "OfferCode","AmazonDynamoDB"
 "SKU","OfferTermCode","RateCode","TermType","PriceDescription","EffectiveDate","StartingRange","EndingRange","Unit","PricePerUnit","Currency","LeaseContractLength","PurchaseOption","OfferingClass","Product Family","serviceCode","Location","Location Type","Volume Type","Group","Group Description","usageType","operation","Index Type","Performance Tier","Region Code","serviceName","TableClass"
 "4W4ZMC46EHE8XTTZ","JRTCKXETXF","4W4ZMC46EHE8XTTZ.JRTCKXETXF.6YS6EN2CT7","OnDemand","$0.125 per million read request units (N. Virginia)","2026-11-01","0","Inf","ReadRequestUnits","0.0000001250","USD",,,,"Amazon DynamoDB PayPerRequest Throughput","AmazonDynamoDB","US East (N. Virginia)","AWS Region",,"DDB-ReadUnits","DynamoDB PayPerRequest Read Request Units","ReadRequestUnits","PayPerRequestThroughput",,,"us-east-1","Amazon DynamoDB",
